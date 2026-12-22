@@ -17,6 +17,9 @@
 // collections one by one. That takes some tenths of a second on a machine
 // with a thousand fonts, once for a Provider. On js/wasm there are none.
 //
+// To opt in to regional substitutes for missing CJK families, use
+// system.New().WithCJKFallback() as the provider.
+//
 // This module is separate from cera's because what it does depends on the
 // machine: a page drawn with it is not the same everywhere.
 package system
@@ -51,6 +54,7 @@ type Face struct {
 	Weight int
 	Italic bool
 
+	subset bool  // TrueType outlines and editable subset embedding allowed
 	offset int64 // of the face's table directory in the file
 }
 
@@ -198,6 +202,10 @@ func (p *Provider) Match(req cera.FontRequest) (Face, bool) {
 	if i, ok := p.byName[fold(req.Name)]; ok {
 		return p.faces[i], true
 	}
+	return p.matchFamily(requestStyle(req))
+}
+
+func requestStyle(req cera.FontRequest) (string, int, bool) {
 	family, weight, italic := split(req.Name)
 	italic = italic || req.Italic
 	switch {
@@ -209,6 +217,10 @@ func (p *Provider) Match(req cera.FontRequest) (Face, bool) {
 	default:
 		weight = 400
 	}
+	return family, weight, italic
+}
+
+func (p *Provider) matchFamily(family string, weight int, italic bool) (Face, bool) {
 	faces := p.byFamily[family]
 	if len(faces) == 0 {
 		// "TimesNewRomanPS" is the family "Times New Roman".
@@ -242,14 +254,19 @@ func abs(v int) int { return max(v, -v) }
 // Program returns the font program of the face: its file, or for a face
 // of a collection a font file made of its tables.
 func (f Face) Program() ([]byte, error) {
-	data, err := os.ReadFile(f.File)
+	if f.offset == 0 {
+		return os.ReadFile(f.File)
+	}
+	file, err := os.Open(f.File)
 	if err != nil {
 		return nil, err
 	}
-	if f.offset == 0 {
-		return data, nil
+	defer file.Close()
+	st, err := file.Stat()
+	if err != nil {
+		return nil, err
 	}
-	return extract(data, f.offset)
+	return extract(file, st.Size(), f.offset)
 }
 
 // An sfnt file: a directory of tables, each a tag, a checksum, an offset
@@ -336,6 +353,8 @@ func readFaces(path string) []Face {
 		// down to four styles a family (1, 2).
 		face.Family, face.Style = cmp.Or(names[16], names[1]), cmp.Or(names[17], names[2])
 		if os2 := table(f, tables, "OS/2"); len(os2) >= 64 {
+			_, glyf := tables["glyf"]
+			face.subset = glyf && allowsSubset(os2)
 			if w := int(binary.BigEndian.Uint16(os2[4:])); w >= 1 && w <= 1000 {
 				face.Weight = w
 			}
@@ -406,26 +425,40 @@ func nameTable(b []byte) map[int]string {
 // extract makes a font file of the face of a collection whose table
 // directory is at off: the directory with the tables it names, one after
 // another.
-func extract(data []byte, off int64) ([]byte, error) {
-	if off < 0 || off+12 > int64(len(data)) {
-		return nil, io.ErrUnexpectedEOF
+func extract(r io.ReaderAt, size, off int64) ([]byte, error) {
+	var head [12]byte
+	if _, err := r.ReadAt(head[:], off); err != nil {
+		return nil, err
 	}
-	n := int(binary.BigEndian.Uint16(data[off+4:]))
-	if off+12+16*int64(n) > int64(len(data)) {
-		return nil, io.ErrUnexpectedEOF
+	n := int(binary.BigEndian.Uint16(head[4:]))
+	dir := make([]byte, 12+16*n)
+	copy(dir, head[:])
+	if _, err := r.ReadAt(dir[12:], off+12); err != nil {
+		return nil, err
 	}
-	out := slices.Clone(data[off : off+12+16*int64(n)])
+	// A CJK collection can hold many large faces. Read just this face's
+	// tables into one allocation, checking the extents before allocating.
+	total := int64(len(dir))
 	for i := range n {
-		rec := 12 + 16*i
-		at, length := int64(binary.BigEndian.Uint32(out[rec+8:])), int64(binary.BigEndian.Uint32(out[rec+12:]))
-		if at < 0 || at+length > int64(len(data)) {
+		rec := dir[12+16*i:]
+		at, length := int64(binary.BigEndian.Uint32(rec[8:])), int64(binary.BigEndian.Uint32(rec[12:]))
+		total = (total+3)&^3 + length
+		if at+length > size || total > size || total > 256<<20 {
 			return nil, io.ErrUnexpectedEOF
 		}
-		for len(out)%4 != 0 {
-			out = append(out, 0)
+	}
+	out := make([]byte, total)
+	copy(out, dir)
+	pos := len(dir)
+	for i := range n {
+		rec := out[12+16*i:]
+		at, length := int64(binary.BigEndian.Uint32(rec[8:])), int(binary.BigEndian.Uint32(rec[12:]))
+		pos = (pos + 3) &^ 3
+		if _, err := r.ReadAt(out[pos:pos+length], at); err != nil {
+			return nil, err
 		}
-		binary.BigEndian.PutUint32(out[rec+8:], uint32(len(out)))
-		out = append(out, data[at:at+length]...)
+		binary.BigEndian.PutUint32(rec[8:], uint32(pos))
+		pos += length
 	}
 	return out, nil
 }
