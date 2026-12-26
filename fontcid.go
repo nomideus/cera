@@ -185,8 +185,13 @@ func (f *Font) verticalForm(gid opentype.GlyphIndex) opentype.GlyphIndex {
 		return v
 	}
 	v := gid
-	if out := f.gsub.Apply([]opentype.GlyphIndex{gid}, "vert"); len(out) == 1 {
-		v = out[0]
+	// Use a vertical alternate once. Applying both features can rotate
+	// an alternate a second time in fonts that supply both.
+	for _, feature := range [...]string{"vrt2", "vert"} {
+		if out := f.gsub.Apply([]opentype.GlyphIndex{gid}, feature); len(out) == 1 && out[0] != 0 && out[0] != gid {
+			v = out[0]
+			break
+		}
 	}
 	if f.vert == nil {
 		f.vert = map[opentype.GlyphIndex]opentype.GlyphIndex{}

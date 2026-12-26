@@ -9,6 +9,8 @@ import (
 
 // TextChar is one glyph of the text of a page.
 type TextChar struct {
+	trace *FontTrace
+	gid   int32
 	// Text is what the glyph stands for, usually one character; empty when
 	// the font does not say. A glyph standing for several characters, such
 	// as a ligature, is split into one TextChar per character. Inside a
@@ -324,6 +326,7 @@ func (d *textDevice) ShowText(run *GlyphRun, mode TextMode) {
 	f := run.Font
 	asc, desc := f.Metrics()
 	name := f.Name()
+	trace := f.trace()
 	t3 := f.Type3()
 	if need := len(d.chars) + len(run.Glyphs); need > cap(d.chars) {
 		// Doubled: append grows large slices by a quarter, copying a page
@@ -337,7 +340,7 @@ func (d *textDevice) ShowText(run *GlyphRun, mode TextMode) {
 	for i := range run.Glyphs {
 		g := &run.Glyphs[i]
 		m := g.M
-		c := TextChar{Code: g.Code, Font: name, Mode: mode, MCID: mc.mcid, Artifact: mc.artifact, group: mc.group}
+		c := TextChar{trace: trace, gid: int32(g.GID), Code: g.Code, Font: name, Mode: mode, MCID: mc.mcid, Artifact: mc.artifact, group: mc.group}
 		c.Appearance, c.Widget = d.appearance, d.widget
 		c.Text, c.Mapping = f.decode(g.Code)
 		if c.Text == "" && g.Outline == nil && g.GID != 0 && !t3 {
