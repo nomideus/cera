@@ -522,7 +522,10 @@ func (s *Signature) changes() Changes {
 	if err != nil {
 		return Changes{Other: true}
 	}
-	od := newDocument(old)
+	return d.changesSince(newDocument(old), nil)
+}
+
+func (d *Document) changesSince(od *Document, stop func() bool) Changes {
 	var c Changes
 	cmp := &objectCompare{a: od, b: d, seen: map[[2]pdf.Ref]bool{}, left: maxCompareNodes}
 
@@ -532,6 +535,9 @@ func (s *Signature) changes() Changes {
 		return c
 	}
 	for i := range d.NumPages() {
+		if stop != nil && stop() {
+			return Changes{Other: true}
+		}
 		pa, erra := od.r.Page(i + 1)
 		pb, errb := d.r.Page(i + 1)
 		if erra != nil || errb != nil || !cmp.dicts(pa, pb, "Annots", "Parent", "StructParents", "Tabs") {
