@@ -3,6 +3,8 @@ package cera
 import (
 	"context"
 	"errors"
+	"math"
+	"slices"
 
 	"github.com/timzifer/cera/internal/pdf"
 )
@@ -58,6 +60,39 @@ func (p *Page) InspectLinks(ctx context.Context) (out []LinkRecord, err error) {
 // retaining the rectangle, quadrilaterals, appearance and layer. Both page
 // indices refer to the original document. Use on an unarranged document.
 func (e *Editor) RetargetLink(page, index, destination int) error {
+	return e.RetargetView(page, index, destination, "Fit")
+}
+
+// ValidDestinationView accepts an explicit local PDF view. Parameters are
+// in the target page's default user space. NaN denotes a PDF null.
+func ValidDestinationView(fit string, params ...float64) bool {
+	for _, v := range params {
+		if math.IsInf(v, 0) {
+			return false
+		}
+	}
+	switch fit {
+	case "Fit", "FitB":
+		return len(params) == 0
+	case "FitV", "FitH", "FitBV", "FitBH":
+		return len(params) == 1
+	case "XYZ":
+		return len(params) == 3 && !(params[2] < 0)
+	case "FitR":
+		return len(params) == 4 && params[0] < params[2] && params[1] < params[3]
+	default:
+		return false
+	}
+}
+
+// RetargetView is RetargetLink with an explicit view. Like an existing
+// destination, its coordinates follow later ResizePage edits. Parameters
+// are copied. No action, file reference or named target is retained.
+func (e *Editor) RetargetView(page, index, destination int, fit string, params ...float64) error {
+	if !ValidDestinationView(fit, params...) {
+		return errors.New("cera: invalid destination view")
+	}
+
 	ae, p, err := e.annotPage(page)
 	if err != nil {
 		return err
@@ -76,9 +111,9 @@ func (e *Editor) RetargetLink(page, index, destination int) error {
 		return errors.New("cera: cannot retarget this annotation")
 	}
 	if ae.redirect == nil {
-		ae.redirect = map[int]int{}
+		ae.redirect = map[int]LinkTarget{}
 	}
-	ae.redirect[index] = destination
+	ae.redirect[index] = LinkTarget{Page: destination, Fit: fit, Params: slices.Clone(params)}
 	return nil
 }
 
