@@ -159,21 +159,36 @@ func (f *Font) Chosen(code int) bool { return f.chosen.has(code) }
 // or failing that what its glyph name says, or what the fallback says. ok is
 // false when none of them does.
 func (f *Font) Text(code int) (string, bool) {
+	s, how := f.Decode(code)
+	return s, how != Unknown
+}
+
+type Mapping uint8
+
+const (
+	Unknown Mapping = iota
+	Mapped
+	Named
+	Fallback
+)
+
+// Decode reports the source of the character as well as its value.
+func (f *Font) Decode(code int) (string, Mapping) {
 	f.uniOnce.Do(f.readToUnicode)
 	if s, ok := f.toUni[code]; ok && s != "" {
-		return s, true
+		return s, Mapped
 	}
 	if name, ok := f.GlyphName(code); ok && f.namedByTheDocument(code) {
 		if text, ok := TextOfGlyphName(name); ok {
-			return text, true
+			return text, Named
 		}
 	}
 	if f.fallback != nil {
 		if s, ok := f.fallback(code); ok && s != "" {
-			return s, true
+			return s, Fallback
 		}
 	}
-	return "", false
+	return "", Unknown
 }
 
 // SetFallback installs a last resort for codes the document says nothing

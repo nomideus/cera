@@ -572,6 +572,10 @@ func (in *interp) drawAnnots(p *Page, base Matrix, scale float64, af *annotFilte
 		if in.rec == nil && !af.shows(a.Index, flags) {
 			continue
 		}
+		if td, ok := in.td.(*textDevice); ok {
+			td.appearance = int32(a.Index + 1)
+			td.widget = a.Subtype == "Widget"
+		}
 		in.annotation(p, a, flags, base, scale)
 	}
 }

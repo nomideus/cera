@@ -126,21 +126,39 @@ func (f *Font) Name() string { return f.name }
 // character collections what the code's CID stands for. ok is false when
 // none says.
 func (f *Font) Text(code int) (string, bool) {
+	s, how := f.decode(code)
+	return s, how != MappingMissing
+}
+
+// TextMapping describes the evidence used to recover a character. A
+// producer-supplied mapping is not proof that the glyph looks like it.
+type TextMapping uint8
+
+const (
+	MappingMissing    TextMapping = TextMapping(pdffont.Unknown)
+	MappingToUnicode  TextMapping = TextMapping(pdffont.Mapped)
+	MappingEncoding   TextMapping = TextMapping(pdffont.Named)
+	MappingFallback   TextMapping = TextMapping(pdffont.Fallback)
+	MappingActualText TextMapping = 4
+)
+
+func (f *Font) decode(code int) (string, TextMapping) {
 	if f.std != nil && !f.pdf.Chosen(code) && code >= 0 && code <= 255 {
 		// Symbol and ZapfDingbats: what the document does not name, the
 		// built-in encoding does (not StandardEncoding, as pdffont
 		// assumes).
 		if f.hasToUnicode {
-			if s, ok := f.pdf.Text(code); ok {
-				return s, true
+			if s, m := f.pdf.Decode(code); m != pdffont.Unknown {
+				return s, TextMapping(m)
 			}
 		}
 		if g, ok := f.std.Code(byte(code)); ok && g.Rune != 0 {
-			return string(g.Rune), true
+			return string(g.Rune), MappingEncoding
 		}
-		return "", false
+		return "", MappingMissing
 	}
-	return f.pdf.Text(code)
+	s, m := f.pdf.Decode(code)
+	return s, TextMapping(m)
 }
 
 // Vertical reports a font written top to bottom.
