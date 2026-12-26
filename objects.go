@@ -25,7 +25,8 @@ import (
 // Bounds are displayed points, not a guarantee of final visibility.
 type PageObject struct {
 	ID         string
-	Kind       string // text, image
+	Kind       string // text, image, path
+	Match      string // equality key within this document, not an edit target
 	Text, Font string
 	Bounds     Rect
 	Depth      int
@@ -40,6 +41,8 @@ type ObjectEdit struct {
 	Text   string
 	Image  *CanvasImage
 	Remove bool
+	// Transform only repositions and scales. Cannot be mixed with replacements.
+	Transform *ObjectTransform
 }
 
 var ErrObjectEdit = errors.New("cera: unsupported or stale page object")
@@ -54,13 +57,15 @@ type paintObject struct {
 
 type objectProbe struct {
 	nullDevice
-	data      []byte
-	objects   []paintObject
-	current   *paintObject
-	textBytes int
+	data            []byte
+	objects         []paintObject
+	current         *paintObject
+	textBytes       int
+	pathStart       int
+	building, mixed bool
 }
 
-// ContentObjects returns the text runs and image placements of the page
+// ContentObjects returns text runs, paths and image placements of the page
 // content (excluding annotations). Never use it to test for redaction.
 func (p *Page) ContentObjects(ctx context.Context) ([]PageObject, error) {
 	inventory, err := p.probeContent(ctx)
@@ -117,7 +122,25 @@ func (p *Page) probeContent(ctx context.Context) (out *objectProbe, err error) {
 
 func (p *objectProbe) operation(in *interp, sc *content.Scanner, res pdf.Dict, op []byte, depth int) {
 	name := string(op)
-	if !showOps[name] && name != "Do" {
+	pathPaint := false
+	if depth == 0 {
+		switch {
+		case pathOps[name]:
+			if !p.building {
+				p.pathStart, _ = sc.Span()
+				p.building = true
+				p.mixed = false
+			}
+		case paintOps[name]:
+			pathPaint = p.building && len(in.path.Points) > 0
+			p.building = false
+		case name == "n":
+			p.building = false
+		case p.building:
+			p.mixed = true
+		}
+	}
+	if !pathPaint && !showOps[name] && name != "Do" {
 		in.do(sc, op, res, depth)
 		return
 	}
@@ -137,7 +160,20 @@ func (p *objectProbe) operation(in *interp, sc *content.Scanner, res pdf.Dict, o
 			break
 		}
 	}
-	if name == "Do" {
+	if pathPaint {
+		x.Kind = "path"
+		x.start = p.pathStart
+		b := in.path.Bounds()
+		pad := 0.
+		if name != "f" && name != "F" && name != "f*" {
+			pad = max(.01, gs.style.Width/2)
+		}
+		x.Bounds = QuadOf(Rect{float64(b.X0) - pad, float64(b.Y0) - pad, float64(b.X1) + pad, float64(b.Y1) + pad}).Transform(x.ctm).Bounds()
+		x.ReadOnly = x.ReadOnly || p.mixed || in.clip >= 0 || gs.strokeAlp != 1 || gs.fillCS == spacePattern || gs.strokeCS == spacePattern
+		if !x.ReadOnly {
+			x.Match = fmt.Sprintf("path:%x", sha256.Sum256(p.data[x.start:x.end]))
+		}
+	} else if name == "Do" {
 		raw := in.lookupRef(res, "XObject", sc, sc.Last())
 		stream, ok := in.doc.resolve(raw).Stream()
 		if ok {
@@ -145,6 +181,7 @@ func (p *objectProbe) operation(in *interp, sc *content.Scanner, res pdf.Dict, o
 			if subtype == "Image" && in.ocCur == 0 {
 				x.Kind = "image"
 				x.ref, _ = raw.Ref()
+				x.Match = "image:" + x.ref.String()
 				x.Bounds = QuadOf(Rect{0, 0, 1, 1}).Transform(x.ctm).Bounds()
 				x.ReadOnly = x.ReadOnly || sc.Len() != 1 || stream.Dict.Has("OC") || stream.Dict.Has("Mask") || stream.Dict.Has("SMask") || stream.Dict.Has("ImageMask") || x.ref.Num <= 0
 			}
@@ -197,6 +234,7 @@ func (p *objectProbe) ShowText(run *GlyphRun, mode TextMode) {
 		}
 	}
 	x.Text = text.String()
+	x.Match = fmt.Sprintf("text:%x", sha256.Sum256([]byte(x.Text)))
 	p.textBytes += len(x.Text)
 }
 
@@ -290,6 +328,16 @@ func (p *Page) replaceObjects(ctx context.Context, inv *objectProbe, edits map[s
 		copied = x.end
 		delete(edits, x.ID)
 		out = append(out, '\n')
+		if e.Transform != nil {
+			if e.Text != "" || e.Image != nil || e.Remove {
+				return ErrObjectEdit
+			}
+			w, h := p.Size()
+			if err := x.move(&out, inv.data[x.start:x.end], *e.Transform, w, h); err != nil {
+				return err
+			}
+			continue
+		}
 		switch x.Kind {
 		case "image":
 			if e.Text != "" || (e.Image == nil) != e.Remove {

@@ -63,3 +63,94 @@ func TestEditingObjects(t *testing.T) {
 		}
 	}
 }
+
+func TestMoveObjectPaints(t *testing.T) {
+	ctx := t.Context()
+	objs := redactObjs("")
+	objs[1] = "<</Type/Catalog/Pages 2 0 R>>"
+	objs[3] = "<</Type/Page/Parent 2 0 R/Contents 5 0 R/Rotate 90>>"
+	objs[5] = testpdf.Stream("", []byte("BT /F1 14 Tf 30 100 Td [(hi) 5 (world)] TJ ( right) Tj 0 -22 Td (below) Tj ET q 18 0 0 18 35 60 cm /Im1 Do Q 10 10 10 20 re f q 10 10 30 30 re W n 17 19 6 3 re f Q"))
+	d, err := Open(testpdf.File{Objs: objs, Trailer: "/Root 1 0 R"}.Bytes())
+	if err != nil {
+		t.Fatal(err)
+	}
+	before := editContents(t, d, 0)
+	if len(before) != 6 || before[4].Kind != "path" || before[4].ReadOnly || !before[5].ReadOnly {
+		t.Fatalf("%+v", before)
+	}
+	var edits []ObjectEdit
+	for _, i := range []int{0, 3, 4} {
+		edits = append(edits, ObjectEdit{ID: before[i].ID, Transform: &ObjectTransform{DX: 3, DY: 7, Scale: .6}})
+	}
+	var b bytes.Buffer
+	if err := d.WriteObjectCopy(ctx, &b, edits); err != nil {
+		t.Fatal(err)
+	}
+	updated, err := Open(b.Bytes())
+	if err != nil {
+		t.Fatal(err)
+	}
+	after := editContents(t, updated, 0)
+	if len(before) != len(after) {
+		t.Fatal(after)
+	}
+	for i, x := range before {
+		a := after[i]
+		left, top, width := x.Bounds.X0, x.Bounds.Y0, x.Bounds.Dx()
+		if i == 0 || i == 3 || i == 4 {
+			left += 3
+			top += 7
+			width *= .6
+		}
+		if a.Kind != x.Kind || a.Text != x.Text || math.Abs(a.Bounds.X0-left)+math.Abs(a.Bounds.Y0-top)+math.Abs(a.Bounds.Dx()-width) > .001 {
+			t.Errorf("item %d, got %+v after %+v", i, a, x)
+		}
+	}
+	for _, dx := range []float64{math.NaN(), math.Inf(1), 90000} {
+		edits[0].Transform.DX = dx
+		if err = d.WriteObjectCopy(ctx, &b, edits); err == nil {
+			t.Fatal("accepted invalid placement")
+		}
+	}
+}
+
+func TestBatchObjectIdentityAndResources(t *testing.T) {
+	d := editSource(t)
+	first, second := editContents(t, d, 0), editContents(t, d, 1)
+	if first[0].Match != second[0].Match || first[2].Match != second[3].Match || first[2].ID == second[2].ID || first[2].ID == first[3].ID {
+		t.Fatal("wrong occurrence keys")
+	}
+	img := image.NewGray(image.Rect(0, 0, 2, 2))
+	ci := NewCanvasImage(img)
+	edits := []ObjectEdit{{Page: 0, ID: first[2].ID, Image: ci}, {Page: 1, ID: second[3].ID, Image: ci}}
+	var b bytes.Buffer
+	if err := d.WriteObjectCopy(t.Context(), &b, edits); err != nil {
+		t.Fatal(err)
+	}
+	updated, err := Open(b.Bytes())
+	if err != nil {
+		t.Fatal(err)
+	}
+	a, z := editContents(t, updated, 0), editContents(t, updated, 1)
+	if a[2].Match != z[3].Match || a[3].Match != z[2].Match || a[2].Match == a[3].Match {
+		t.Fatal("did not isolate selected uses of shared image")
+	}
+	for n := range 2 {
+		pg, err := updated.Page(n)
+		if err != nil {
+			t.Fatal(err)
+		}
+		dst := image.NewRGBA(pg.Bounds(1))
+		if err = pg.Render(t.Context(), dst, RenderOptions{Scale: 1}); err != nil {
+			t.Fatal(err)
+		}
+		if left, right := dst.RGBAAt(50, 140), dst.RGBAAt(100, 140); left.R != uint8(255*n) || right.R != uint8(255*(1-n)) || left.A != 255 || right.A != 255 {
+			t.Fatal(n, left, right)
+		}
+	}
+	ctx, cancel := context.WithCancel(t.Context())
+	cancel()
+	if err = d.WriteObjectCopy(ctx, &b, edits); err == nil {
+		t.Fatal("ignored cancellation")
+	}
+}
