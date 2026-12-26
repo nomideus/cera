@@ -977,6 +977,22 @@ func (in *interp) form(s *pdf.Stream, parent pdf.Dict, depth int) {
 // drawImage paints a decoded image in the unit square of user space: a
 // stencil in the fill colour, other images with the fill alpha.
 func (in *interp) drawImage(r *imageResult) {
+	if r.img == nil || r.approx != "" || r.recovered {
+		box := QuadOf(Rect{0, 0, 1, 1}).Transform(in.gs.ctm).Bounds()
+		if r.approx != "" {
+			in.st.locate(r.approx, box, -1)
+		}
+		if r.recovered {
+			in.st.locate("image-recovered", box, -1)
+		}
+		if r.img == nil {
+			key := r.unsupported
+			if key == "" {
+				key = "image-decode"
+			}
+			in.st.locate(key, box, -1)
+		}
+	}
 	if r.approx != "" {
 		in.st.unsupported(r.approx)
 	}
