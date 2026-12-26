@@ -362,7 +362,7 @@ func (in *interp) flushText() {
 				in.paintPattern(false, deviceBox(&in.tmp, identity, 1))
 				in.dev.PopClip()
 			}
-		} else if in.setPaint(in.gs.fillCS, in.gs.fill[:], in.gs.fillAlpha) {
+		} else if in.setPaint(in.gs.fillCS, in.gs.fill[:], in.gs.fillAlpha, in.gs.opFill) {
 			in.st.Glyphs += len(run.Glyphs)
 			if knockout {
 				// Each glyph an object of the knockout group.
@@ -394,7 +394,7 @@ func (in *interp) flushText() {
 				in.paintPattern(true, strokeBox(&tx.path, in.gs.ctm, &in.gs.style))
 				in.dev.PopClip()
 			}
-		case in.setPaint(in.gs.strokeCS, in.gs.stroke[:], in.gs.strokeAlp):
+		case in.setPaint(in.gs.strokeCS, in.gs.stroke[:], in.gs.strokeAlp, in.gs.opStroke):
 			in.st.Strokes++
 			in.dev.StrokePath(&tx.path, in.gs.ctm, &in.gs.style, &in.paint)
 		}

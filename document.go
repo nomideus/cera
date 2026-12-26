@@ -104,6 +104,7 @@ type cmykView struct {
 	devCMYK   *colorSpace // DeviceCMYK as the options or the page convert it; nil: as the document says, see deviceCMYK
 	devApprox string      // what devCMYK is counted as
 	proj      proj        // what colours are projected to (cmykout.go)
+	plate     *inkPlate   // single channel for RenderInks
 
 	id uint64 // of the view's images in imgs
 	// Decodes in progress by reference.

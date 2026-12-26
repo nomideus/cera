@@ -93,7 +93,7 @@ func (in *interp) overprints(cs *colorSpace, on bool) bool {
 // approximated as Multiply with the backdrop.
 func (in *interp) objectBlend(cs *colorSpace, op bool) (BlendMode, bool) {
 	bm := in.gs.blend
-	if bm == BlendNormal && in.overprints(cs, op) {
+	if bm == BlendNormal && in.doc.plate == nil && in.overprints(cs, op) {
 		bm = BlendMultiply
 	}
 	return bm, bm != BlendNormal || in.gs.smask != nil

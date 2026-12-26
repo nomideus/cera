@@ -176,6 +176,10 @@ func (in *interp) paintPattern(stroke bool, box image.Rectangle) {
 	if stroke {
 		p, cs, v, alpha = &in.gs.strokePat, in.gs.strokeCS, in.gs.stroke[:], in.gs.strokeAlp
 	}
+	op := in.gs.opFill
+	if stroke {
+		op = in.gs.opStroke
+	}
 	a := unit8(alpha)
 	if tp := p.e.tiling; tp != nil {
 		var comps [maxComps]float64 // drawing the cells changes the state
@@ -186,6 +190,9 @@ func (in *interp) paintPattern(stroke bool, box image.Rectangle) {
 				in.st.Errors++
 				return
 			}
+			if !in.keepPlate(cs.base, comps[:], op) {
+				return
+			}
 			r, g, b := in.doc.colorOf(cs.base, comps[:cs.base.n])
 			col = premul(r, g, b, alpha)
 		}
@@ -194,7 +201,9 @@ func (in *interp) paintPattern(stroke bool, box image.Rectangle) {
 	}
 	in.paint = Paint{Color: color.RGBA{A: a}}
 	in.st.Shadings++
-	in.dev.FillShading(p.e.shading.full, p.m, &in.paint)
+	if !p.e.shading.omitPlate || !in.overprint || !op {
+		in.dev.FillShading(p.e.shading.full, p.m, &in.paint)
+	}
 }
 
 // shadingOp runs sh: the named shading painted over the clip.
@@ -207,6 +216,9 @@ func (in *interp) shadingOp(sc *content.Scanner, res pdf.Dict) {
 	e := in.doc.shading(o, res)
 	if e.feature != "" {
 		in.st.unsupported(e.feature)
+	}
+	if e.omitPlate && in.overprint && in.gs.opFill {
+		return
 	}
 	if e.plain == nil {
 		if e.feature == "" {

@@ -496,8 +496,13 @@ func (d *Document) deviceCMYK() (*colorSpace, string) {
 // ok true; nil and what that is counted as when cera cannot use the
 // profile. ok is false when no intent of the list decides.
 func (d *Document) intentCMYK(list pdf.Object) (cs *colorSpace, approx string, ok bool) {
+	cs, approx, index := d.intentChoice(list)
+	return cs, approx, index >= 0
+}
+
+func (d *Document) intentChoice(list pdf.Object) (cs *colorSpace, approx string, index int) {
 	intents, _ := d.resolve(list).Array()
-	for _, o := range intents[:min(len(intents), maxIntents)] {
+	for i, o := range intents[:min(len(intents), maxIntents)] {
 		it := d.dict(o)
 		switch s, _ := d.name(it.Get("S")); s {
 		case "GTS_PDFX", "GTS_PDFA1", "ISO_PDFE1":
@@ -521,9 +526,9 @@ func (d *Document) intentCMYK(list pdf.Object) (cs *colorSpace, approx string, o
 		}
 		ref, _ := prof.Ref()
 		cs, approx = d.profileCMYK(ref, func() []byte { return data })
-		return cs, approx, true
+		return cs, approx, i
 	}
-	return nil, "", false
+	return nil, "", -1
 }
 
 // cmykDoc returns the document page p is drawn with: its own, or for a page
@@ -591,6 +596,9 @@ func (d *Document) tintSpace(fam pdf.Name, a pdf.Array, res pdf.Dict, depth int)
 	cs := &colorSpace{kind: csTint, n: 1}
 	if fam == "DeviceN" {
 		names, _ := d.resolve(a[1]).Array()
+		if d.plate != nil && d.plate.inventory != nil && (len(names) == 0 || len(names) > maxComps) {
+			d.plate.inventory.err = errInvalidColorants
+		}
 		cs.n = min(max(len(names), 1), maxComps)
 		none := len(names) > 0
 		for _, o := range names[:min(len(names), maxComps)] {
@@ -603,6 +611,9 @@ func (d *Document) tintSpace(fam pdf.Name, a pdf.Array, res pdf.Dict, depth int)
 		cs.none = true
 	} else {
 		cs.colorants = []string{string(n)}
+	}
+	if d.plate != nil && d.plate.inventory != nil {
+		d.plate.inventory.add(cs.colorants)
 	}
 	if len(a) >= 4 {
 		alt, approx := d.colorSpace(a[2], res, depth+1)

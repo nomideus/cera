@@ -37,14 +37,15 @@ import (
 type proj uint8
 
 const (
-	projRGB  proj = iota // sRGB, as Render draws
-	projCMY              // cyan, magenta, yellow inks in red, green, blue
-	projK                // black ink in all three
-	projGray             // the grey of the CMYK colour, for luminosity masks
+	projRGB   proj = iota // sRGB, as Render draws
+	projCMY               // cyan, magenta, yellow inks in red, green, blue
+	projK                 // black ink in all three
+	projGray              // the grey of the CMYK colour, for luminosity masks
+	projPlate             // independent process or named separation
 )
 
 // inked reports a projection to inks, whose groups blend subtractively.
-func (p proj) inked() bool { return p == projCMY || p == projK }
+func (p proj) inked() bool { return p == projCMY || p == projK || p == projPlate }
 
 // viewKey identifies a view of a document: its DeviceCMYK and what it
 // projects colours to.
@@ -98,6 +99,10 @@ func (p *Page) viewFor(pr proj) *Document { return p.cmykDoc().projected(pr) }
 func (d *Document) colorOf(cs *colorSpace, v []float64) (r, g, b float64) {
 	if d.proj == projRGB {
 		return cs.rgb(v)
+	}
+	if d.proj == projPlate {
+		x := d.plate.value(d, cs, v)
+		return x, x, x
 	}
 	c := d.inks(cs, v)
 	switch d.proj {
