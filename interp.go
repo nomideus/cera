@@ -783,6 +783,9 @@ func (in *interp) extGState(d pdf.Dict, ref pdf.Ref, res pdf.Dict) {
 // has saved ocCur on mc.
 func (in *interp) enterOC(o pdf.Object) {
 	e, bad := in.doc.membership(o)
+	if observer, ok := in.out.(optionalContentObserver); ok && e != nil {
+		observer.enterMembership(len(in.mc), in.doc.Layers(), e)
+	}
 	if bad {
 		in.st.unsupported("oc-bad") // drawn visible
 	}
@@ -802,6 +805,9 @@ func (in *interp) endMarked(n int) {
 			for range len(in.mc) - n {
 				in.mcd.EndMarkedContent()
 			}
+		}
+		if observer, ok := in.out.(optionalContentObserver); ok {
+			observer.leaveMembership(n)
 		}
 		in.setOC(in.mc[n])
 		in.mc = in.mc[:n]
@@ -868,6 +874,9 @@ func (in *interp) xobject(o pdf.Object, res pdf.Dict, depth int) {
 			in.drawXObject(ref, s, res, depth)
 		}
 		// Not a marked-content sequence: the device was not told of it.
+		if observer, ok := in.out.(optionalContentObserver); ok {
+			observer.leaveMembership(n)
+		}
 		in.setOC(in.mc[n])
 		in.mc = in.mc[:n]
 		return

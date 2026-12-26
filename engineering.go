@@ -16,6 +16,8 @@ type VectorPoint [2]float64
 // VectorObject represents one paint operation. Paths are the clipped, sampled
 // subpaths in display coordinates; closed contours repeat their first vertex.
 type VectorObject struct {
+	// Layer is a display label for the enclosing optional-content conditions.
+	Layer                        string
 	Paths                        [][]VectorPoint
 	Bounds                       Rect
 	Fill, EvenOdd, Curved        bool
@@ -26,6 +28,8 @@ type VectorObject struct {
 	Color                        color.NRGBA
 }
 
+// Treat Objects and its subpaths as read-only after extraction. The spatial
+// index refers to these vertices by their position in the drawing.
 type VectorDrawing struct {
 	Width, Height float64
 	Objects       []VectorObject
@@ -33,6 +37,7 @@ type VectorDrawing struct {
 	// Skipped counts unsupported paints, complex clips and invalid scales.
 	// The result is an inventory of geometry, not a test of final occlusion.
 	Skipped int
+	spatial *drawingIndex
 }
 
 const maxVectorVertices = 500000
@@ -70,10 +75,14 @@ func (p *Page) VectorDrawing(ctx context.Context, layers *Visibility) (*VectorDr
 	}
 	out.Skipped += int(stats.Errors) + len(stats.Unsupported)
 	p.drawingScales(out)
+	if err := out.buildIndex(ctx); err != nil {
+		return nil, err
+	}
 	return out, nil
 }
 
 type vectorDevice struct {
+	memberships []drawingMembership
 	nullDevice
 	out          *VectorDrawing
 	clip         []Rect
@@ -144,6 +153,9 @@ func (d *vectorDevice) path(p *Path, m Matrix, s *StrokeStyle, rule FillRule, pa
 		return
 	}
 	v := VectorObject{Fill: s == nil, EvenOdd: rule == EvenOdd, Color: color.NRGBAModel.Convert(paint.Color).(color.NRGBA)}
+	if n := len(d.memberships); n > 0 {
+		v.Layer = d.memberships[n-1].name
+	}
 	v.Color.A = uint8(math.Round(float64(v.Color.A) * alpha))
 	if v.Color.A == 0 {
 		return

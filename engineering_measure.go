@@ -121,7 +121,7 @@ func edgeCross(a, b, c, d VectorPoint) (VectorPoint, bool) {
 	return along(a, b, t), true
 }
 
-// Measure accepts distance, angle (vertex second), perimeter and area. The
+// Measure accepts distance, ruler, angle (vertex second), perimeter and area. The
 // last two close the supplied polygon. Angles use degrees, area square units.
 func (v *VectorDrawing) Measure(kind string, points []VectorPoint, scale DrawingScale) (float64, string, error) {
 	invalid := errors.New("cera: invalid points, crossing polygon or measurement scale")
@@ -136,7 +136,7 @@ func (v *VectorDrawing) Measure(kind string, points []VectorPoint, scale Drawing
 		q[i] = VectorPoint{(p[0] - points[0][0]) * scale.X, (p[1] - points[0][1]) * scale.Y}
 	}
 	switch kind {
-	case "distance":
+	case "distance", "ruler":
 		if len(q) == 2 {
 			return vectorDistance(q[0], q[1]), scale.Unit, nil
 		}
@@ -201,39 +201,32 @@ func (v *VectorDrawing) Snap(p VectorPoint, radius float64) DrawingSnap {
 	var near []segment
 	add := func(q VectorPoint, priority, id int, k string) {
 		dist := vectorDistance(q, p)
-		if dist <= radius && (priority < rank || priority == rank && dist < best) {
+		if dist <= radius && (priority < rank || priority == rank && (dist < best || dist == best && id < out.Object)) {
 			rank, best = priority, dist
 			out = DrawingSnap{Point: q, Kind: k, Object: id}
 		}
 	}
-	for i, v := range v.Objects {
-		b := v.Bounds
-		if !inDrawingRect(p, Rect{b.X0 - radius, b.Y0 - radius, b.X1 + radius, b.Y1 + radius}) {
-			continue
+	v.nearEdges(p, radius, func(i int, path []VectorPoint, j int) {
+		a, b := path[j-1], path[j]
+		q := projectionOnEdge(a, b, p)
+		if vectorDistance(q, p) > radius {
+			return
 		}
-		for _, path := range v.Paths {
-			for j := 1; j < len(path); j++ {
-				a, b := path[j-1], path[j]
-				q := projectionOnEdge(a, b, p)
-				if vectorDistance(q, p) > radius {
-					continue
-				}
-				if !v.Curved || j == 1 {
-					add(a, 0, i, "end")
-				}
-				if !v.Curved || j == len(path)-1 {
-					add(b, 0, i, "end")
-				}
-				if !v.Curved {
-					add(midpointOf(a, b), 2, i, "mid")
-				}
-				add(q, 3, i, "edge")
-				if len(near) < 128 {
-					near = append(near, segment{a, b, i})
-				}
-			}
+		curved := v.Objects[i].Curved
+		if !curved || j == 1 {
+			add(a, 0, i, "end")
 		}
-	}
+		if !curved || j == len(path)-1 {
+			add(b, 0, i, "end")
+		}
+		if !curved {
+			add(midpointOf(a, b), 2, i, "mid")
+		}
+		add(q, 3, i, "edge")
+		if len(near) < 128 {
+			near = append(near, segment{a, b, i})
+		}
+	})
 	if rank != 0 {
 		for i, a := range near {
 			for _, b := range near[:i] {
@@ -274,6 +267,15 @@ func (e *Editor) AddDimension(page int, kind string, points []VectorPoint, label
 		pts[i] = pt
 	}
 	switch kind {
+	case "ruler":
+		strokes, err := scaleBarStrokes(w, h, points)
+		if err != nil {
+			return err
+		}
+		line.Subtype = "Ink"
+		line.Subject = "Scale bar"
+		line.Ink = strokes
+		anchor = midpointOf(points[0], points[1])
 	case "distance", "leader":
 		if len(points) != 2 || points[0] == points[1] {
 			return errors.New("cera: two distinct points required")
@@ -305,10 +307,20 @@ func (e *Editor) AddDimension(page int, kind string, points []VectorPoint, label
 	}
 	tw, th := min(w, 10+9*float64(utf8.RuneCountInString(label))), min(h, 18.)
 	x, y := max(0, min(w-tw, anchor[0]-tw*.5)), max(0, min(h-th, anchor[1]-th-3))
+	if kind == "ruler" {
+		if anchor[1] < th+9 {
+			y = min(h-th, anchor[1]+9)
+		} else {
+			y = anchor[1] - th - 9
+		}
+	}
 	if kind == "number" {
 		y = max(0, min(h-th, anchor[1]-th/2))
 	}
 	text := NewAnnotation{Subtype: "FreeText", Contents: label, Markup: Markup{Subject: "Dimension", Bounds: Rect{x, y, x + tw, y + th}, Color: []float64{.91, .97, 1}, BorderWidth: .4, DefaultAppearance: "/Helv 10 Tf 0 .19 .29 rg", Align: AlignCenter}}
+	if kind == "ruler" {
+		text.Subject = "Scale bar"
+	}
 	if line.Subtype != "" {
 		if _, err := e.AddAnnotation(page, line); err != nil {
 			return err
@@ -316,4 +328,30 @@ func (e *Editor) AddDimension(page int, kind string, points []VectorPoint, label
 	}
 	_, err = e.AddAnnotation(page, text)
 	return err
+}
+
+// RulerStrokes returns a baseline and six tick marks for a five-division
+// scale bar. The preview and the editable Ink annotation share this geometry.
+func (v *VectorDrawing) RulerStrokes(points []VectorPoint) ([][][2]float64, error) {
+	return scaleBarStrokes(v.Width, v.Height, points)
+}
+
+func scaleBarStrokes(w, h float64, points []VectorPoint) ([][][2]float64, error) {
+	if len(points) != 2 || !inDrawingRect(points[0], Rect{0, 0, w, h}) || !inDrawingRect(points[1], Rect{0, 0, w, h}) || points[0] == points[1] {
+		return nil, errors.New("cera: a scale bar needs two distinct points on the sheet")
+	}
+	a, b := points[0], points[1]
+	length := vectorDistance(a, b)
+	nx, ny := (b[1]-a[1])/length, (a[0]-b[0])/length
+	strokes := [][][2]float64{{a, b}}
+	for i := 0; i <= 5; i++ {
+		p := along(a, b, float64(i)/5)
+		half := min(5, length*.08)
+		if i > 0 && i < 5 {
+			half *= .6
+		}
+		at := func(s float64) [2]float64 { return [2]float64{max(0, min(w, p[0]+nx*s)), max(0, min(h, p[1]+ny*s))} }
+		strokes = append(strokes, [][2]float64{at(-half), at(half)})
+	}
+	return strokes, nil
 }
