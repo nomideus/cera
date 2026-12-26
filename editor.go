@@ -551,7 +551,10 @@ func (e *Editor) Save(w io.Writer) error { return e.SaveWith(w, SaveOptions{}) }
 // imported from other documents are encrypted, or not, as the result is.
 func (e *Editor) SaveWith(w io.Writer, opt SaveOptions) (err error) {
 	defer recoverPanic(&err)
-	doc := e.plan()
+	return e.writePlan(w, opt, e.plan())
+}
+
+func (e *Editor) writePlan(w io.Writer, opt SaveOptions, doc pdfedit.Doc) error {
 	if e.planErr != nil {
 		return e.planErr
 	}
