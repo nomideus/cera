@@ -38,8 +38,12 @@ type Page struct {
 // Doc is what is written: the pages of the edited document Base (nil for
 // a new one) and others, in order.
 type Doc struct {
-	Base  *pdf.Document
-	Pages []Page
+	// ContentOnly is internal to the checked, non-incremental content rewrite.
+	// Keep only page geometry and content. No source navigation, form, private
+	// catalog, side trees, file ID or annotation can reintroduce the old data.
+	ContentOnly bool
+	Base        *pdf.Document
+	Pages       []Page
 	// Patches change objects of the edited document. Objects are new
 	// ones, in its space; patches and they refer to them by NewRef.
 	// ObjectSrc names, by its index, the document whose space a new
@@ -492,7 +496,9 @@ func (b *builder) build() error {
 	}
 	// Before the pages: their keys of the structure tree, and the forms
 	// they draw with theirs.
-	b.prepareStructure()
+	if !b.doc.ContentOnly {
+		b.prepareStructure()
+	}
 	// Pages are made once every page has its number, so links between
 	// them can point at the copies.
 	for i, p := range b.doc.Pages {
@@ -508,25 +514,26 @@ func (b *builder) build() error {
 		}
 		b.w.Set(out[i], dict.Object())
 	}
-	for _, x := range b.sources {
-		x.finishFields()
-	}
-	switch {
-	case b.doc.OutlineSet:
-		if root, ok := b.setOutline(); ok {
-			b.outlines = root.Object()
-		} else {
-			b.noOutline = true
+	if !b.doc.ContentOnly {
+		for _, x := range b.sources {
+			x.finishFields()
 		}
-	case len(b.doc.Imports) > 0:
-		b.mergeOutlines()
+		switch {
+		case b.doc.OutlineSet:
+			if root, ok := b.setOutline(); ok {
+				b.outlines = root.Object()
+			} else {
+				b.noOutline = true
+			}
+		case len(b.doc.Imports) > 0:
+			b.mergeOutlines()
+		}
+		if len(b.doc.Imports) > 0 {
+			b.mergeDests()
+		}
+		b.writeStructure()
+		b.form = b.formDict()
 	}
-	if len(b.doc.Imports) > 0 {
-		b.mergeDests()
-	}
-	b.writeStructure()
-	b.form = b.formDict()
-
 	b.w.Set(b.pages, pdf.NewDict(
 		pdf.Entry{Key: "Type", Val: pdf.Name("Pages").Object()},
 		pdf.Entry{Key: "Kids", Val: kids.Object()},
@@ -541,6 +548,10 @@ func (b *builder) build() error {
 
 	// The information dictionary is the edited document's, or the first
 	// source's.
+	if b.doc.ContentOnly {
+		b.w.Version = b.version()
+		return nil
+	}
 	if !b.doc.Info.IsZero() {
 		b.info = b.w.Add(b.doc.Info.Object())
 	} else if x := b.lead; x != nil {
@@ -699,6 +710,9 @@ func (b *builder) catalogDict() (pdf.Dict, error) {
 		{Key: "Type", Val: pdf.Name("Catalog").Object()},
 		{Key: "Pages", Val: b.pages.Object()},
 	}
+	if b.doc.ContentOnly {
+		return pdf.NewDict(entries...), nil
+	}
 	if x := b.own(); x != nil {
 		cat, err := x.d.Catalog()
 		if err != nil {
@@ -828,7 +842,7 @@ func (b *builder) write(w io.Writer) error {
 			return err
 		}
 	}
-	if x := b.own(); x != nil {
+	if x := b.own(); x != nil && !b.doc.ContentOnly {
 		// The output stands for the edited file.
 		if id, ok := x.d.Resolve(x.d.Trailer().Get("ID")).Array(); ok && len(id) == 2 {
 			if s, ok := x.d.Resolve(id[0]).Str(); ok && len(s) > 0 {

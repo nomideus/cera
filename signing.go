@@ -3,6 +3,7 @@ package cera
 import (
 	"errors"
 	"slices"
+	"strings"
 
 	"github.com/timzifer/cera/internal/pdf"
 	"github.com/timzifer/cera/internal/pdfedit"
@@ -42,7 +43,7 @@ type sigLock struct {
 
 // locks reports whether the lock covers field name.
 func (l sigLock) locks(name string) bool {
-	in := slices.Contains(l.fields, name)
+	in := slices.ContainsFunc(l.fields, func(field string) bool { return name == field || strings.HasPrefix(name, field+".") })
 	switch l.action {
 	case "All":
 		return true
@@ -52,6 +53,35 @@ func (l sigLock) locks(name string) bool {
 		return !in
 	}
 	return false
+}
+
+func (d *Document) signatureLocks(node, sig pdf.Dict) []sigLock {
+	var locks []sigLock
+	add := func(lock pdf.Dict) {
+		l := sigLock{}
+		if n, ok := d.name(lock.Get("Action")); ok {
+			l.action = string(n)
+		}
+		fields, _ := d.resolve(lock.Get("Fields")).Array()
+		for _, o := range fields {
+			l.fields = append(l.fields, textString(d.resolve(o)))
+		}
+		if len(l.fields) == 0 || (l.action != "Include" && l.action != "Exclude") { // malformed or all-fields policy
+			l.action = "All"
+		}
+		locks = append(locks, l)
+	}
+	if lock := d.dict(node.Get("Lock")); !lock.IsZero() {
+		add(lock)
+	}
+	refs, _ := d.resolve(sig.Get("Reference")).Array()
+	for _, o := range refs {
+		ref := d.dict(o)
+		if m, _ := d.name(ref.Get("TransformMethod")); m == "FieldMDP" {
+			add(d.dict(ref.Get("TransformParams")))
+		}
+	}
+	return locks
 }
 
 // signing reads what the signatures of d declare.
@@ -67,19 +97,8 @@ func (d *Document) signing() signing {
 				continue // unsigned
 			}
 			s.signed = true
-			lock := d.dict(node.Get("Lock"))
-			if lock.IsZero() {
-				continue
-			}
-			l := sigLock{}
-			if n, ok := d.name(lock.Get("Action")); ok {
-				l.action = string(n)
-			}
-			fields, _ := d.resolve(lock.Get("Fields")).Array()
-			for _, o := range fields {
-				l.fields = append(l.fields, textString(d.resolve(o)))
-			}
-			s.locks = append(s.locks, l)
+			s.locks = append(s.locks, d.signatureLocks(node, d.dict(node.Get("V")))...)
+
 		}
 	}
 	cat, err := d.r.Catalog()

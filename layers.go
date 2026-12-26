@@ -727,13 +727,23 @@ func (v Visibility) AtScale(scale float64) Visibility {
 // selected screen layers. Index is the original annotation index, not the
 // position in Page.Annotations. A nil visibility selects the default view.
 func (p *Page) AnnotationVisible(index int, v *Visibility) bool {
+	return p.annotationIncluded(index, v, UsageView)
+}
+
+// AnnotationPrinted reports eligibility by print flags and optional
+// content. A visible appearance still depends on the annotation type.
+func (p *Page) AnnotationPrinted(index int, v *Visibility) bool {
+	return p.annotationIncluded(index, v, UsagePrint)
+}
+
+func (p *Page) annotationIncluded(index int, v *Visibility, usage Usage) bool {
 	all := p.Annotations()
 	i, ok := slices.BinarySearchFunc(all, index, func(a Annotation, b int) int { return a.Index - b })
 	if !ok {
 		return false
 	}
 	a := all[i]
-	if a.Flags&(AnnotHidden|AnnotNoView) != 0 {
+	if a.Flags&AnnotHidden != 0 || usage == UsagePrint && a.Flags&AnnotPrint == 0 || usage == UsageView && a.Flags&AnnotNoView != 0 {
 		return false
 	}
 	o := a.dict.Get("OC")
@@ -741,7 +751,7 @@ func (p *Page) AnnotationVisible(index int, v *Visibility) bool {
 		return true
 	}
 	if v == nil {
-		v = p.doc.defaultVisibility(UsageView)
+		v = p.doc.defaultVisibility(usage)
 	}
 	e, _ := p.doc.membership(o)
 	return e == nil || e.eval(v, 1)

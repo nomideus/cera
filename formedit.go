@@ -23,6 +23,8 @@ import (
 // NewField describes a form field for [Editor.AddField], or one more
 // widget of a field.
 type NewField struct {
+	// Rules sets formatting, validation and calculation for a new text field.
+	Rules *FieldRules
 	// Name is the fully qualified name: "street", or "address.street" for
 	// a field below a node "address", which is made if the form has none.
 	// The name of a field the document has, or of one added before, adds a
@@ -184,6 +186,23 @@ func (e *Editor) AddField(i int, rect Rect, f NewField) error {
 		}
 	}
 	spec := f
+	if f.Rules != nil {
+		if f.Type != FieldText {
+			return errors.New("cera: rules require a text field")
+		}
+		if _, err := f.Rules.actions(f.Name); err != nil {
+			return err
+		}
+		rules := *f.Rules
+		rules.Names = slices.Clone(rules.Names)
+		if rules.Min != nil {
+			rules.Min = new(*rules.Min)
+		}
+		if rules.Max != nil {
+			rules.Max = new(*rules.Max)
+		}
+		spec.Rules = &rules
+	}
 	spec.Options = slices.Clone(f.Options)
 	for k := range spec.Options {
 		if spec.Options[k].Text == "" {
@@ -287,7 +306,9 @@ func (e *Editor) fieldNames() []string {
 }
 
 // formed reports whether the editor adds or removes fields.
-func (e *Editor) formed() bool { return len(e.addFields) > 0 || len(e.delFields) > 0 }
+func (e *Editor) formed() bool {
+	return len(e.addFields) > 0 || len(e.delFields) > 0 || len(e.changeFields) > 0
+}
 
 // formEntry returns the entry key of the form dictionary of the edited
 // document as patches leave it.
@@ -452,6 +473,7 @@ func (e *Editor) fieldPlan(doc *pdfedit.Doc) {
 	form := d.Form()
 	gone := map[pdf.Ref]bool{}
 	for _, f := range form.fieldsOf() {
+		e.changeFieldPlan(doc, f)
 		if !e.delFields[f.Name] {
 			continue
 		}
@@ -493,6 +515,7 @@ func (e *Editor) fieldPlan(doc *pdfedit.Doc) {
 	fonts := d.dict(dr.Get("Font"))
 	needFont := false
 	lookForm := &Form{dr: dr, byName: map[string]*Field{}}
+	var calculations pdf.Array
 
 	for _, a := range e.addFields {
 		spec := &a.spec
@@ -616,6 +639,13 @@ func (e *Editor) fieldPlan(doc *pdfedit.Doc) {
 
 		if m != nil {
 			m.entries = fieldEntries(f, spec, value)
+			if spec.Rules != nil {
+				actions, _ := spec.Rules.actions(f.Name)
+				m.entries = append(m.entries, pdf.Entry{Key: "AA", Val: actions})
+				if spec.Rules.Calculate != "" {
+					calculations = append(calculations, fieldRef.Object())
+				}
+			}
 		}
 	}
 
@@ -649,6 +679,10 @@ func (e *Editor) fieldPlan(doc *pdfedit.Doc) {
 		}
 	}
 	set := []pdf.Entry{{Key: "Fields", Val: t.top.Object()}}
+	if len(calculations) > 0 {
+		co, _ := d.resolve(e.formEntry(doc.Patches, "CO")).Array()
+		set = append(set, pdf.Entry{Key: "CO", Val: append(slices.Clone(co), calculations...).Object()})
+	}
 	if needFont && !fonts.Has("Helv") {
 		var fe, de []pdf.Entry
 		for k, v := range fonts.All() {

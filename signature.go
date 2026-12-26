@@ -66,7 +66,7 @@ type Signature struct {
 	dict   pdf.Dict
 	ranges [][2]int64 // offset and length of the stretches covered
 	end    int64      // where the last one ends
-	lock   *sigLock
+	locks  []sigLock
 }
 
 // VerifyOptions say how to check a signature.
@@ -204,17 +204,7 @@ func (d *Document) Signatures() []Signature {
 			if vr, ok := node.Get("V").Ref(); ok && vr == mdpRef && s.Certification == 0 {
 				s.Certification = 2
 			}
-			if lock := d.dict(node.Get("Lock")); !lock.IsZero() {
-				l := &sigLock{}
-				if n, ok := d.name(lock.Get("Action")); ok {
-					l.action = string(n)
-				}
-				fields, _ := d.resolve(lock.Get("Fields")).Array()
-				for _, o := range fields {
-					l.fields = append(l.fields, textString(d.resolve(o)))
-				}
-				s.lock = l
-			}
+			s.locks = d.signatureLocks(node, v)
 			// Who and when, as the signature itself says.
 			if sd, _ := s.signed(); sd != nil {
 				if c := sd.Signer; c != nil {
@@ -501,14 +491,23 @@ func (s *Signature) allowed(c Changes) bool {
 	case mdp == 2 && c.Annotated:
 		return false
 	}
-	if s.lock != nil {
-		for _, name := range c.Fields {
-			if s.lock.locks(name) {
-				return false
-			}
+	for _, name := range c.Fields {
+		if s.LocksField(name) {
+			return false
 		}
 	}
 	return true
+}
+
+// LocksField reports whether the signature's field lock or FieldMDP
+// transform forbids changing a field, including descendants of a locked group.
+func (s *Signature) LocksField(name string) bool {
+	for _, l := range s.locks {
+		if l.locks(name) {
+			return true
+		}
+	}
+	return false
 }
 
 // changes compares the document as it was signed with the document as it
