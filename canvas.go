@@ -72,6 +72,9 @@ func (e *Editor) Draw(i int, over bool, draw func(c *Canvas)) error {
 	}
 	c := pageCanvas(w, h)
 	draw(c)
+	if c.tagErr != nil {
+		return c.tagErr
+	}
 	for len(c.stack) > 0 {
 		c.Restore()
 	}
@@ -118,10 +121,14 @@ type drawing struct {
 // the top left corner, x to the right and y down. It is valid during the
 // call of [Editor.Draw] it was made for.
 type Canvas struct {
-	w, h  float64
-	cw    csw
-	cur   canvasState
-	stack []canvasState
+	nextMark int
+	tags     []pdfedit.Tag
+	tagErr   error
+	inTag    bool
+	w, h     float64
+	cw       csw
+	cur      canvasState
+	stack    []canvasState
 
 	// The resources of what was drawn: graphics states GS0 and on, the
 	// standard fonts, the embedded fonts with the glyphs shown, images
@@ -754,16 +761,34 @@ func pageCanvas(w, h float64) *Canvas {
 // drawPlan writes what was drawn on the pages: a form XObject for each
 // drawing.
 func (e *Editor) drawPlan(doc *pdfedit.Doc, cf *canvasForms) {
+	var tagged int
 	for i := range e.pages {
 		for _, dr := range e.pages[i].draws {
+			if len(dr.c.tags) > 0 {
+				// A form XObject has its own MCID namespace. Place these marks in
+				// the page stream, with the page's resource dictionary and transform.
+				if e.base != nil || !e.pages[i].blank || len(e.pages[i].draws) != 1 || e.pages[i].geo != nil {
+					e.planErr = errors.New("cera: tagged drawing needs one canvas on a fresh page")
+					return
+				}
+				var ops csw
+				ops.matrix(dr.m)
+				ops.op("cm")
+				ops = append(ops, dr.c.cw...)
+				tagged++
+				doc.Pages[i].Tagged = &pdfedit.TaggedDrawing{Tags: dr.c.tags, Resources: cf.resources(dr.c), Contents: cf.add(pdfwrite.Flate(pdf.NewDict(), ops).Object())}
+				continue
+			}
 			doc.Pages[i].Draws = append(doc.Pages[i].Draws, pdfedit.Draw{Form: cf.form(dr.c, dr.m), Under: dr.under})
 		}
 	}
+	if tagged > 0 && tagged != len(e.pages) {
+		e.planErr = errors.New("cera: every page needs a tagged canvas")
+	}
 }
 
-// form adds what was drawn on c as a form XObject, whose matrix m leads
-// from the canvas to the space the form is painted in.
-func (cf *canvasForms) form(c *Canvas, m Matrix) pdf.Ref {
+// resources collects the names referenced by the drawing stream.
+func (cf *canvasForms) resources(c *Canvas) pdf.Dict {
 	e, add := cf.e, cf.add
 	var res []pdf.Entry
 
@@ -825,6 +850,11 @@ func (cf *canvasForms) form(c *Canvas, m Matrix) pdf.Ref {
 		res = append(res, pdf.Entry{Key: "ExtGState", Val: pdf.NewDict(gs...).Object()})
 	}
 
+	return pdf.NewDict(res...)
+}
+
+func (cf *canvasForms) form(c *Canvas, m Matrix) pdf.Ref {
+	res := cf.resources(c)
 	matrix := make(pdf.Array, 6)
 	for k, v := range m {
 		matrix[k] = pdf.Real(v)
@@ -834,9 +864,9 @@ func (cf *canvasForms) form(c *Canvas, m Matrix) pdf.Ref {
 		pdf.Entry{Key: "Subtype", Val: pdf.Name("Form").Object()},
 		pdf.Entry{Key: "BBox", Val: pdf.Array{pdf.Integer(0), pdf.Integer(0), pdf.Real(c.w), pdf.Real(c.h)}.Object()},
 		pdf.Entry{Key: "Matrix", Val: matrix.Object()},
-		pdf.Entry{Key: "Resources", Val: pdf.NewDict(res...).Object()},
+		pdf.Entry{Key: "Resources", Val: res.Object()},
 	), c.cw)
-	ref, _ := add(form.Object()).Ref()
+	ref, _ := cf.add(form.Object()).Ref()
 	return ref
 }
 

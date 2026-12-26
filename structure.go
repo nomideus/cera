@@ -125,6 +125,7 @@ type StructElem struct {
 	// Kids are what the element consists of, in reading order.
 	Kids []StructKid
 
+	ref  pdf.Ref
 	attr *StructAttr
 }
 
@@ -342,6 +343,9 @@ func (w *structWalk) kids(e *StructElem, k pdf.Object, pg int, lang string, dept
 				return
 			}
 			c, on := w.elem(kd, page, lang, depth+1)
+			if isRef {
+				c.ref = ref
+			}
 			add(StructKid{Elem: c, Page: c.Page, MCID: -1, Annot: -1}, on)
 		}
 	}

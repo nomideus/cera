@@ -30,6 +30,7 @@ type Page struct {
 
 	Width, Height float64
 	Draws         []Draw
+	Tagged        *TaggedDrawing
 	// Geo, when set, changes the boxes of the page and moves what is on
 	// it (geometry.go).
 	Geo *Geometry
@@ -503,7 +504,7 @@ func (b *builder) build() error {
 	// them can point at the copies.
 	for i, p := range b.doc.Pages {
 		if p.Src == nil {
-			b.w.Set(out[i], b.blank(p))
+			b.w.Set(out[i], b.blank(p, i))
 			continue
 		}
 		x := b.bySrc[srcKey{p.Src, p.Own}]
@@ -790,6 +791,12 @@ func (b *builder) catalogDict() (pdf.Dict, error) {
 	}
 	if !b.form.IsNull() {
 		entries = append(entries, pdf.Entry{Key: "AcroForm", Val: b.form})
+	}
+	if root, lang := b.canvasTags(); !root.IsNull() {
+		entries = append(entries, pdf.Entry{Key: "StructTreeRoot", Val: root}, pdf.Entry{Key: "MarkInfo", Val: pdf.NewDict(pdf.Entry{Key: "Marked", Val: pdf.Boolean(true)}).Object()})
+		if lang != "" {
+			entries = append(entries, pdf.Entry{Key: "Lang", Val: pdf.String(textString(lang))})
+		}
 	}
 	if b.st != nil {
 		if b.st.lead != nil {
