@@ -126,6 +126,9 @@ type Stats struct {
 	// Unsupported counts features that were skipped or approximated, keyed
 	// by feature ("shading", "font-missing", "image-filter", ...).
 	Unsupported map[string]int
+	// Diagnostics gives locations for up to 256 text, image and annotation
+	// problems. Other features are reported at page level only.
+	Diagnostics []RenderDiagnostic
 	// Errors counts recoverable problems: malformed operators, missing
 	// resources, content that did not decode.
 	Errors int
@@ -138,7 +141,9 @@ type Stats struct {
 // set copies src into s, reusing s's map.
 func (s *Stats) set(src *Stats) {
 	um := s.Unsupported
+	details := append(s.Diagnostics[:0], src.Diagnostics...)
 	*s = *src
+	s.Diagnostics = details
 	clear(um)
 	if len(src.Unsupported) > 0 {
 		if um == nil {

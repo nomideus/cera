@@ -231,6 +231,33 @@ func (in *interp) show(s []byte, res pdf.Dict, depth int) {
 	if f.vertical {
 		em[0] = ts.size
 	}
+	// Estimate the affected run from its initial and final pen positions.
+	// The font outline can be unavailable precisely for the runs in question.
+	if (f.bad || f.program == nil || f.cmapMissing) && len(in.st.Diagnostics) < maxDiagnostics {
+		start := em.Mul(tx.tm).Mul(in.gs.ctm)
+		defer func() {
+			stop := em.Mul(tx.tm).Mul(in.gs.ctm)
+			top, bottom := f.Metrics()
+			if !(top > bottom) {
+				top, bottom = .85, -.2
+			}
+			run := Rect{0, bottom, 0, top}
+			if f.vertical {
+				run = Rect{-.5, 0, .5, 0}
+			}
+			a, b := QuadOf(run).Transform(start).Bounds(), QuadOf(run).Transform(stop).Bounds()
+			box := Rect{min(a.X0, b.X0), min(a.Y0, b.Y0), max(a.X1, b.X1), max(a.Y1, b.Y1)}
+			if f.bad {
+				in.st.locate("font-bad", box, -1)
+			}
+			if f.program == nil {
+				in.st.locate(f.missingKey(), box, -1)
+			}
+			if f.cmapMissing {
+				in.st.locate("cmap-missing", box, -1)
+			}
+		}()
+	}
 	composite := f.composite()
 	for i := 0; i < len(s); {
 		// The code, its length, and the CID that selects widths and

@@ -606,6 +606,7 @@ func (in *interp) annotation(p *Page, a *Annotation, flags AnnotFlags, base Matr
 	if ap == nil && !gen {
 		if _, hasAP := a.dict.Lookup("AP"); !hasAP && !nothingToDraw[a.Subtype] {
 			in.st.unsupported("annot-no-ap")
+			in.st.locate("annot-no-ap", QuadOf(a.Rect).Transform(base).Bounds(), a.Index)
 		}
 		return
 	}
