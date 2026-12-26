@@ -106,6 +106,7 @@ type ImportOptions struct {
 // It is not safe for concurrent use, but the documents it uses may be
 // rendered while it is. Its methods change nothing when they fail.
 type Editor struct {
+	packageEdit      *packageEdit
 	tagCorrections   []pdfedit.Patch
 	cleanPageContent bool // only enabled by WriteCleanCopy
 	changeFields     map[*Field]FieldChange
@@ -334,6 +335,9 @@ func (e *Editor) Update(w io.Writer) (err error) {
 // updatable reports why the changes of the editor cannot be written as an
 // update of the edited document, nil if they can.
 func (e *Editor) updatable() error {
+	if e.packageEdit != nil {
+		return fmt.Errorf("%w: attachment edits require a new file", ErrNoUpdate)
+	}
 	if e.base == nil {
 		return fmt.Errorf("%w: %v", ErrNoUpdate, pdfedit.ErrNoBase)
 	}
@@ -424,6 +428,9 @@ func (e *Editor) plan() pdfedit.Doc {
 	e.drawPlan(&doc, cf)
 	if e.sign != nil {
 		e.signPlan(&doc, cf)
+	}
+	if e.packageEdit != nil && e.planErr == nil {
+		e.planErr = e.packageEdit.plan(e.base, &doc)
 	}
 	e.gen.finish()
 	return doc

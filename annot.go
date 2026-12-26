@@ -88,6 +88,8 @@ type LinkTarget struct {
 	// files, each inside the one before, ".." for the file a file is
 	// embedded in.
 	Embedded []string
+	// Targets additionally preserves page and annotation selectors.
+	Targets []EmbeddedTarget
 	// Action is the type of the action the target was read from: "GoTo",
 	// "GoToR", "GoToE", "Launch", "URI", "Named", or one cera only
 	// reports, so that a viewer can say that the link does something it
@@ -326,7 +328,9 @@ func (d *Document) oneAction(act pdf.Dict) *LinkTarget {
 		// (/R /C, by its name in /EmbeddedFiles) or up to the file this
 		// one is embedded in (/R /P).
 		for target, i := d.dict(act.Get("T")), 0; !target.IsZero() && i < maxActions; target, i = d.dict(target.Get("T")), i+1 {
-			if r, _ := d.name(target.Get("R")); r == "P" {
+			step := d.embeddedTarget(target)
+			t.Targets = append(t.Targets, step)
+			if step.Parent {
 				t.Embedded = append(t.Embedded, "..")
 			} else {
 				t.Embedded = append(t.Embedded, textString(d.resolve(target.Get("N"))))
