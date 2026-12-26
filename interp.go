@@ -197,6 +197,7 @@ func (in *interp) exec(data []byte, res pdf.Dict, depth int) {
 	if in.red != nil {
 		frame, frameOut = in.red.enter(data, res)
 	}
+	objects, _ := in.out.(*objectProbe)
 	for in.err == nil {
 		op, ok := sc.Next()
 		if !ok {
@@ -209,7 +210,11 @@ func (in *interp) exec(data []byte, res pdf.Dict, depth int) {
 		if frame != nil {
 			frame.before(in, sc, op)
 		}
-		in.do(sc, op, res, depth)
+		if objects != nil {
+			objects.operation(in, sc, res, op, depth)
+		} else {
+			in.do(sc, op, res, depth)
+		}
 		if frame != nil {
 			frame.after(in, sc, op)
 		}
