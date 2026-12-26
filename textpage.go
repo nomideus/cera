@@ -29,9 +29,14 @@ type TextChar struct {
 	Dir     [2]float64
 	Advance float64
 	// Size is the em size in points.
-	Size float64
-	Font string
-	Mode TextMode
+	Size    float64
+	Font    string
+	Mode    TextMode
+	Mapping TextMapping
+	// Appearance is one plus the page annotation index, zero for page
+	// content. Widget identifies a form appearance.
+	Appearance int32
+	Widget     bool
 	// MCID is the marked-content identifier of the innermost sequence
 	// around the glyph that has one, which ties it to the structure tree
 	// of a tagged PDF; -1 when there is none.
@@ -205,7 +210,9 @@ func isSpace(s string) bool {
 
 // textDevice collects the text a page shows and draws nothing.
 type textDevice struct {
-	chars []TextChar
+	appearance int32
+	widget     bool
+	chars      []TextChar
 	// mc is the open marked content, innermost last.
 	mc []textMarked
 	// spans are the /ActualText sequences, numbered from 1 by group.
@@ -285,6 +292,9 @@ func (d *textDevice) finish() []TextChar {
 			}
 		} else if s.end > s.start {
 			d.chars[s.start].Text = s.text
+			for i := s.start; i < s.end; i++ {
+				d.chars[i].Mapping = MappingActualText
+			}
 			for i := s.start + 1; i < s.end; i++ {
 				d.chars[i].Text = ""
 			}
@@ -326,7 +336,8 @@ func (d *textDevice) ShowText(run *GlyphRun, mode TextMode) {
 		g := &run.Glyphs[i]
 		m := g.M
 		c := TextChar{Code: g.Code, Font: name, Mode: mode, MCID: mc.mcid, Artifact: mc.artifact, group: mc.group}
-		c.Text, _ = f.Text(g.Code)
+		c.Appearance, c.Widget = d.appearance, d.widget
+		c.Text, c.Mapping = f.decode(g.Code)
 		if c.Text == "" && g.Outline == nil && g.GID != 0 && !t3 {
 			c.Text = " " // a blank glyph the font gives no text for, not a missing one
 		}
