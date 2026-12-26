@@ -42,7 +42,7 @@ func TestEngineeringDrawing(t *testing.T) {
 		t.Fatal(err)
 	}
 	changes, err := v.CompareVectors(t.Context(), v2)
-	if err != nil || len(changes) != 2 || changes[0] != (VectorChange{0, 0}) || changes[1] != (VectorChange{-1, 3}) {
+	if err != nil || len(changes) != 2 || changes[0] != (VectorChange{0, 0, "style"}) || changes[1] != (VectorChange{-1, 3, "added"}) {
 		t.Fatal(changes, err)
 	}
 	ctx, cancel := context.WithCancel(t.Context())
@@ -138,7 +138,40 @@ func TestEngineeringClipsAndStyle(t *testing.T) {
 	}
 	next := load("2 J 2 j [5 2] 1 d " + clip)
 	diff, err := v.CompareVectors(t.Context(), next)
-	if err != nil || len(diff) != 1 || diff[0] != (VectorChange{0, 0}) {
+	if err != nil || len(diff) != 1 || diff[0] != (VectorChange{0, 0, "style"}) {
 		t.Fatal(diff, err)
+	}
+}
+
+func TestEngineeringMovedResized(t *testing.T) {
+	read := func(content string) *VectorDrawing {
+		doc := editOpen(t, buildPDF([]string{content}, ""))
+		page, err := doc.Page(0)
+		if err != nil {
+			t.Fatal(err)
+		}
+		v, err := page.VectorDrawing(t.Context(), nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return v
+	}
+	base := read("10 20 m 50 20 l S 90 30 30 30 re S")
+	other := read("20 25 m 60 25 l S 90 30 40 30 re S")
+	c, err := base.CompareVectors(t.Context(), other)
+	if err != nil || len(c) != 2 || c[0] != (VectorChange{0, 0, "moved"}) || c[1] != (VectorChange{1, 1, "resized"}) {
+		t.Fatal(c, err)
+	}
+	old := read("10 20 m 50 20 l S 10 30 m 50 30 l S")
+	for _, candidate := range []string{"10 25 m 50 25 l S", "10 25 m 60 25 l S 10 35 m 60 35 l S", "110 25 m 150 25 l S"} {
+		c, err := old.CompareVectors(t.Context(), read(candidate))
+		if err != nil || len(c) < 3 {
+			t.Fatal(c, err)
+		}
+		for _, change := range c {
+			if change.Before >= 0 && change.After >= 0 {
+				t.Fatal("ambiguous match", change)
+			}
+		}
 	}
 }

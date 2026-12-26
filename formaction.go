@@ -356,11 +356,31 @@ func (s *FormState) Submission(a WidgetAction) (body []byte, contentType string,
 // The filter can only remove fields. It cannot opt passwords or fields
 // with NoExport back in.
 func (s *FormState) SubmissionSelected(a WidgetAction, allow func(*Field) bool) (body []byte, contentType string, err error) {
+	payload, err := s.PreviewSubmission(a, allow)
+	return payload.Body, payload.ContentType, err
+}
+
+// SubmissionPreview couples the encoded bytes to the exact field names and
+// export values used to produce them. Labels and formatted text may differ.
+type SubmissionPreview struct {
+	Body        []byte
+	ContentType string
+	Fields      []SubmissionField
+}
+
+type SubmissionField struct {
+	Name   string
+	Values []string
+}
+
+// PreviewSubmission has no network side effects. A host can present Fields
+// and, on confirmation, send Body without reevaluating live form state.
+func (s *FormState) PreviewSubmission(a WidgetAction, allow func(*Field) bool) (result SubmissionPreview, err error) {
 	if a.Kind != "SubmitForm" {
-		return nil, "", fmt.Errorf("cera: a %s action submits nothing", a.Kind)
+		return result, fmt.Errorf("cera: a %s action submits nothing", a.Kind)
 	}
 	if a.Format == "PDF" {
-		return nil, "", ErrSubmitDocument
+		return result, ErrSubmitDocument
 	}
 	empty := a.Flags&(1<<1) != 0 // IncludeNoValueFields
 	var data []formDatum
@@ -375,20 +395,22 @@ func (s *FormState) SubmissionSelected(a WidgetAction, allow func(*Field) bool) 
 			continue
 		}
 		data = append(data, d)
+		result.Fields = append(result.Fields, SubmissionField{Name: d.name, Values: d.values})
 	}
 	var out bytes.Buffer
 	switch a.Format {
 	case "XFDF":
 		err = s.writeXFDF(&out, data)
-		contentType = "application/vnd.adobe.xfdf"
+		result.ContentType = "application/vnd.adobe.xfdf"
 	case "HTML":
 		out.WriteString(encodeForm(data))
-		contentType = "application/x-www-form-urlencoded"
+		result.ContentType = "application/x-www-form-urlencoded"
 	default:
 		err = s.writeFDF(&out, data)
-		contentType = "application/vnd.fdf"
+		result.ContentType = "application/vnd.fdf"
 	}
-	return out.Bytes(), contentType, err
+	result.Body = out.Bytes()
+	return result, err
 }
 
 // encodeForm encodes data as an HTML form does, in its order.

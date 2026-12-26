@@ -78,6 +78,10 @@ func TestLocalFormPolicy(t *testing.T) {
 		t.Fatal("unreachable")
 	}
 	a := form.Field("b5").Widgets[0].Actions[0]
+	preview, err := form.NewState().PreviewSubmission(a, func(f *Field) bool { return f.Name == "address.city" })
+	if err != nil || len(preview.Fields) != 1 || preview.Fields[0].Name != "address.city" || preview.Fields[0].Values[0] != "Bonn" || string(preview.Body) != "address.city=Bonn" {
+		t.Fatal(preview, err)
+	}
 	body, _, err := form.NewState().SubmissionSelected(a, func(f *Field) bool { return f.Name == "address.city" })
 	if err != nil || string(body) != "address.city=Bonn" {
 		t.Fatal(string(body), err)
