@@ -18,19 +18,26 @@ type TableFragment struct {
 	Bounds Rect
 }
 
-// InferredTable is a candidate grid with no implicit header or merged-cell
-// semantics. Rule lines give empty cells their bounds too. Inspect candidate
-// tables before using them as data; use Document.Table for tagged tables.
-type InferredTable struct {
-	Rows           [][]TableFragment
-	Ruled, UsesOCR bool
+// TableSpan is a rectangular union of grid slots with no interior rules.
+// Row and Column are zero-based. Only the first slot contains text and bounds.
+type TableSpan struct {
+	Row, Column, Rows, Columns int
 }
 
-// InferTables detects complete rectangular grids and runs of short aligned
+// InferredTable is a page-local candidate grid. Inspect candidates before
+// using them as data. Use Document.Table for tagged tables.
+type InferredTable struct {
+	Rows           [][]TableFragment
+	Spans          []TableSpan
+	Ruled, UsesOCR bool
+	Page           int     // zero-based
+	Width, Height  float64 // displayed page size, in points
+}
+
+// InferTables detects ruled grids and runs of short aligned
 // cells on an upright page. text is the result of Page.Text. Pass only OCR
-// fragments that supplement this text. Missing boundaries in a borderless
-// table cannot reliably distinguish a missing value from a merged cell;
-// inconsistent rows end the run. No OCR is performed here.
+// fragments that supplement this text. Only ruled grids supply merged-cell
+// semantics. Gaps in unruled tables remain empty. No OCR is performed here.
 //
 // A page exceeding 32,768 fragments, 4 MiB of text, 64 grids or 65,536 slots
 // is rejected. More than 4,096 ruling segments disables grid detection.
@@ -92,19 +99,22 @@ func (p *Page) InferTables(ctx context.Context, text *PageText, ocr []TableFragm
 	}
 	var out []InferredTable
 	slots := 65536
-	appendGrid := func(rows [][]TableFragment, ruled bool) error {
+	appendGrid := func(rows [][]TableFragment, spans []TableSpan, ruled bool) error {
 		if len(out) >= 64 || len(rows)*len(rows[0]) > slots {
 			return errTableBudget
 		}
 		slots -= len(rows) * len(rows[0])
-		out = append(out, InferredTable{Rows: rows, Ruled: ruled, UsesOCR: len(ocr) > 0})
+		out = append(out, InferredTable{Rows: rows, Spans: spans, Ruled: ruled, UsesOCR: len(ocr) > 0, Page: p.Index(), Width: w, Height: h})
 		return nil
 	}
-	// Look for a family of equal-width rules crossed by a matching
-	// family of verticals. Reject accidental crossings without a border.
+	// Two rule families establish the outer frame. Partial dividers
+	// within it distinguish merged cells from empty ones.
 	if !rules.overflow {
-		columns := ruleFamilies(rules.vertical)
-		for _, ys := range ruleFamilies(rules.horizontal) {
+		columns, vertical := ruleFamilies(rules.vertical)
+		lines, horizontal := ruleFamilies(rules.horizontal)
+		// Bound total work even when many overlapping frames are rejected.
+		work := 4 << 20
+		for _, ys := range lines {
 			for _, xs := range columns {
 				if err := ctx.Err(); err != nil {
 					return nil, err
@@ -112,60 +122,29 @@ func (p *Page) InferTables(ctx context.Context, text *PageText, ocr []TableFragm
 				if !xs.spans(ys) || !ys.spans(xs) {
 					continue
 				}
-				if (len(xs.at)-1)*(len(ys.at)-1) > slots {
+				work -= len(items) + len(vertical) + len(horizontal)
+				if work < 0 {
 					return nil, errTableBudget
 				}
-				rows, rest := ruledCells(items, xs.at, ys.at)
+				x := newGridAxis(vertical, ys.start, ys.end, xs.start, xs.end)
+				y := newGridAxis(horizontal, xs.start, xs.end, ys.start, ys.end)
+				count := (len(x.pos) - 1) * (len(y.pos) - 1)
+				work -= count
+				if count > slots || work < 0 {
+					return nil, errTableBudget
+				}
+				rows, spans, rest := ruledCells(items, x, y)
 				if len(rows) == 0 {
 					continue
 				}
-				if err := appendGrid(rows, true); err != nil {
+				if err := appendGrid(rows, spans, true); err != nil {
 					return nil, err
 				}
 				items = rest
 			}
 		}
 	}
-	// Borderless tables require the same number of cells in consecutive
-	// rows, with either their left or right edges aligned.
-	var run [][]TableFragment
-	flush := func() error {
-		if len(run) < 2 {
-			return nil
-		}
-		return appendGrid(run, false)
-	}
-	for len(items) > 0 {
-		if err := ctx.Err(); err != nil {
-			return nil, err
-		}
-		first := items[0].Bounds
-		n := 1
-		for n < len(items) && items[n].Bounds.Y0-first.Y0 < first.Dy()*.45 {
-			n++
-		}
-		row := items[:n:n]
-		items = items[n:]
-		slices.SortStableFunc(row, func(a, b TableFragment) int { return cmp.Compare(a.Bounds.X0, b.Bounds.X0) })
-		valid := len(row) >= 2
-		for j, c := range row {
-			r := c.Bounds
-			if r.Dx() > 16*r.Dy() || j > 0 && r.X0-row[j-1].Bounds.X1 < .55*r.Dy() {
-				valid = false
-				break
-			}
-		}
-		if !valid || len(run) > 0 && !cellsAlign(run, row) {
-			if err := flush(); err != nil {
-				return nil, err
-			}
-			run = nil
-		}
-		if valid {
-			run = append(run, row)
-		}
-	}
-	if err := flush(); err != nil {
+	if err := alignedTables(ctx, items, func(rows [][]TableFragment) error { return appendGrid(rows, nil, false) }); err != nil {
 		return nil, err
 	}
 	slices.SortStableFunc(out, func(a, b InferredTable) int { return cmp.Compare(a.Rows[0][0].Bounds.Y0, b.Rows[0][0].Bounds.Y0) })
@@ -173,60 +152,6 @@ func (p *Page) InferTables(ctx context.Context, text *PageText, ocr []TableFragm
 }
 
 var errTableBudget = errors.New("cera: table inference exceeds page limits")
-
-func cellsAlign(rows [][]TableFragment, row []TableFragment) bool {
-	prev := rows[len(rows)-1]
-	if len(row) != len(prev) || row[0].Bounds.Y0-prev[0].Bounds.Y0 > 3*prev[0].Bounds.Dy() {
-		return false
-	}
-	for i, c := range row {
-		a, b := rows[0][i].Bounds, c.Bounds
-		if min(math.Abs(a.X0-b.X0), math.Abs(a.X1-b.X1)) > .5*min(a.Dy(), b.Dy()) {
-			return false
-		}
-	}
-	return true
-}
-
-func ruledCells(items []TableFragment, xs, ys []float64) ([][]TableFragment, []TableFragment) {
-	rows := make([][]TableFragment, len(ys)-1)
-	for i := range rows {
-		rows[i] = make([]TableFragment, len(xs)-1)
-		for j := range rows[i] {
-			rows[i][j].Bounds = Rect{xs[j], ys[i], xs[j+1], ys[i+1]}
-		}
-	}
-	occupied := 0
-	var rest []TableFragment
-	texts := map[*TableFragment]*strings.Builder{}
-	for _, f := range items {
-		b := f.Bounds
-		x, _ := slices.BinarySearch(xs, (b.X0+b.X1)/2)
-		y, _ := slices.BinarySearch(ys, (b.Y0+b.Y1)/2)
-		if x == 0 || x >= len(xs) || y == 0 || y >= len(ys) {
-			rest = append(rest, f)
-			continue
-		}
-		if b.X0 < xs[x-1]-1 || b.X1 > xs[x]+1 {
-			return nil, items
-		}
-		c := &rows[y-1][x-1]
-		if texts[c] == nil {
-			texts[c] = &strings.Builder{}
-			occupied++
-		} else {
-			texts[c].WriteByte(' ')
-		}
-		texts[c].WriteString(f.Text)
-	}
-	if occupied < 3 {
-		return nil, items
-	}
-	for cell, s := range texts {
-		cell.Text = s.String()
-	}
-	return rows, rest
-}
 
 type tableRule struct{ at, start, end float64 }
 type ruleDevice struct {
@@ -298,10 +223,12 @@ type ruleFamily struct {
 }
 
 func (f ruleFamily) spans(other ruleFamily) bool {
-	return math.Abs(f.start-other.at[0]) <= 1 && math.Abs(f.end-other.at[len(other.at)-1]) <= 1
+	// One edge may be open if at least two parallel rulings end there.
+	lo, hi := other.at[0], other.at[len(other.at)-1]
+	return f.start <= lo+1 && f.end >= hi-1 && (math.Abs(f.start-lo) <= 1 || math.Abs(f.end-hi) <= 1)
 }
 
-func ruleFamilies(lines []tableRule) []ruleFamily {
+func ruleFamilies(lines []tableRule) ([]ruleFamily, []tableRule) {
 	slices.SortFunc(lines, func(a, b tableRule) int { return cmp.Or(cmp.Compare(a.at, b.at), cmp.Compare(a.start, b.start)) })
 	var merged []tableRule
 	for _, l := range lines {
@@ -318,12 +245,12 @@ func ruleFamilies(lines []tableRule) []ruleFamily {
 		groups[k] = append(groups[k], l.at)
 	}
 	for k, at := range groups {
-		if len(at) >= 3 {
+		if len(at) >= 2 {
 			out = append(out, ruleFamily{k[0], k[1], at})
 		}
 	}
 	slices.SortFunc(out, func(a, b ruleFamily) int {
 		return cmp.Or(cmp.Compare(a.at[0], b.at[0]), cmp.Compare(a.start, b.start), cmp.Compare(a.end, b.end))
 	})
-	return out
+	return out, merged
 }
