@@ -286,3 +286,12 @@ func (x *TextIndex) FindQuote(ctx context.Context, q Quote, opt SearchOptions, n
 	}
 	return DocMatch{}, false, nil
 }
+
+// Trim drops cached layouts without changing the view, invalidating
+// returned PageText snapshots or interrupting a caller already laying out a page.
+func (x *TextIndex) Trim() {
+	x.mu.Lock()
+	defer x.mu.Unlock()
+	x.pages = make(map[int]*indexPage)
+	x.lru.Init()
+}
