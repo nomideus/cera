@@ -49,6 +49,37 @@ func (d *Document) StructChars(ctx context.Context, e *StructElem) ([]StructChar
 	return out, err
 }
 
+// StructRegion encloses the marked glyphs of one structure element
+// on a single page. Page is zero-based.
+type StructRegion struct {
+	Page   int
+	Bounds Rect
+}
+
+// StructBounds returns one region per page in first-occurrence order,
+// including content replaced by ActualText. Unlike StructChars it need
+// not copy all the characters of a large, multi-page element.
+func (d *Document) StructBounds(ctx context.Context, e *StructElem) ([]StructRegion, error) {
+	var out []StructRegion
+	index := make(map[int]int)
+	err := d.structContent(ctx, e, false, func(p *structPage, i int) {
+		box := p.text.Chars[i].Box
+		if box.Dx() <= 0 || box.Dy() <= 0 {
+			return
+		}
+		j, ok := index[p.page]
+		if !ok {
+			index[p.page] = len(out)
+			out = append(out, StructRegion{Page: p.page, Bounds: box})
+			return
+		}
+		b := &out[j].Bounds
+		b.X0, b.Y0 = min(b.X0, box.X0), min(b.Y0, box.Y0)
+		b.X1, b.Y1 = max(b.X1, box.X1), max(b.Y1, box.Y1)
+	}, nil)
+	return out, err
+}
+
 // structContent calls char for each character of the content of e in
 // order, and when actual, literal for an ActualText that stands for the
 // content of an element.
