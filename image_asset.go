@@ -62,7 +62,7 @@ func (d *Document) ImageAsset(ctx context.Context, im *Image) (ImageAsset, error
 	if d.Permissions()&PermCopy == 0 {
 		return out, ErrNotPermitted
 	}
-	if im == nil || im.W <= 0 || im.H <= 0 || im.W > 1<<22 || im.color == nil && im.mask == nil || im.resource.doc != 0 && im.resource.doc != d.id {
+	if im == nil || im.W <= 0 || im.H <= 0 || im.W > 1<<22 || im.color == nil && im.mask == nil || im.resource.doc != d.sourceID {
 		return out, errors.New("cera: invalid image")
 	}
 	if known := im.asset.Load(); known != nil {
@@ -104,7 +104,7 @@ func (d *Document) ImageAsset(ctx context.Context, im *Image) (ImageAsset, error
 // Only pass through plain DCT image XObjects. Do not export inline data,
 // CMYK inversions, transfer functions, masks or component remapping.
 func (d *Document) originalJPEG(im *Image) []byte {
-	if im == nil || im.resource.doc != d.id || im.resource.ref == (pdf.Ref{}) || im.encoding != "JPEG" || im.Stencil || im.mask != nil {
+	if im == nil || im.resource.doc != d.sourceID || im.resource.ref == (pdf.Ref{}) || im.encoding != "JPEG" || im.Stencil || im.mask != nil {
 		return nil
 	}
 	s := d.stream(im.resource.ref.Object())

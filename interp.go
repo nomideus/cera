@@ -627,7 +627,7 @@ func (in *interp) fillPath(rule FillRule) {
 		in.dev.PopClip()
 		return
 	}
-	if !in.setPaint(in.gs.fillCS, in.gs.fill[:], in.gs.fillAlpha) {
+	if !in.setPaint(in.gs.fillCS, in.gs.fill[:], in.gs.fillAlpha, in.gs.opFill) {
 		return
 	}
 	in.st.Fills++
@@ -656,7 +656,7 @@ func (in *interp) strokePath() {
 		in.dev.PopClip()
 		return
 	}
-	if !in.setPaint(in.gs.strokeCS, in.gs.stroke[:], in.gs.strokeAlp) {
+	if !in.setPaint(in.gs.strokeCS, in.gs.stroke[:], in.gs.strokeAlp, in.gs.opStroke) {
 		return
 	}
 	in.st.Strokes++
@@ -669,12 +669,12 @@ func (in *interp) strokePath() {
 
 // setPaint prepares in.paint; false means nothing is painted. Patterns
 // are painted by the callers that can (fills, strokes, text).
-func (in *interp) setPaint(cs *colorSpace, v []float64, alpha float64) bool {
+func (in *interp) setPaint(cs *colorSpace, v []float64, alpha float64, op bool) bool {
 	if cs.kind == csPattern {
 		in.st.unsupported("pattern")
 		return false
 	}
-	if cs.none {
+	if cs.none || !in.keepPlate(cs, v, op) {
 		return false
 	}
 	r, g, b := in.doc.colorOf(cs, v)
@@ -1012,6 +1012,9 @@ func (in *interp) drawImage(r *imageResult) {
 		}
 		return
 	}
+	if r.none || r.omitPlate && in.overprint && in.gs.opFill {
+		return
+	}
 	if img.softMask && in.gs.smask != nil {
 		// An image's /SMask overrides the soft mask of the graphics
 		// state; blend mode and alpha still apply (PDF 2.0, Table 87).
@@ -1025,7 +1028,7 @@ func (in *interp) drawImage(r *imageResult) {
 	}
 	bm, grouped := in.gs.blend, in.transparent()
 	if img.Stencil {
-		if !in.setPaint(in.gs.fillCS, in.gs.fill[:], in.gs.fillAlpha) {
+		if !in.setPaint(in.gs.fillCS, in.gs.fill[:], in.gs.fillAlpha, in.gs.opFill) {
 			return
 		}
 		bm, grouped = in.objectBlend(in.gs.fillCS, in.gs.opFill)
@@ -1035,7 +1038,11 @@ func (in *interp) drawImage(r *imageResult) {
 			return
 		}
 		in.paint = Paint{Color: color.RGBA{A: a}}
-		img = img.transferred(in.gs.transfer)
+		if in.doc.plate == nil {
+			img = img.transferred(in.gs.transfer)
+		} else if in.gs.transfer != nil {
+			in.st.unsupported("transfer")
+		}
 	}
 	in.st.Images++
 	if grouped {

@@ -45,7 +45,7 @@ func unpack(c uint32) (r, g, b, a uint8) {
 // first sample row is at the top (y = 1), its first column at x = 0.
 type Image struct {
 	asset    atomic.Pointer[ImageAsset]
-	resource imageKey // indirect source of an untransferred image
+	resource imageKey // sourceID and, for an eligible indirect stream, its reference
 	encoding string
 	// W and H are the size of the image in samples.
 	W, H int
@@ -104,7 +104,8 @@ func (img *Image) transferred(t *transfer) *Image {
 		p.Pal = &pal
 	}
 	out := &Image{
-		W: img.W, H: img.H, Stencil: img.Stencil, Interpolate: img.Interpolate,
+		resource: imageKey{doc: img.resource.doc}, // transfer prevents raw passthrough
+		W:        img.W, H: img.H, Stencil: img.Stencil, Interpolate: img.Interpolate,
 		color: stilus.NewTexture(p), mask: img.mask, softMask: img.softMask, size: img.size, opaque: img.opaque,
 	}
 	if img.through == nil {

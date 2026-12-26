@@ -25,7 +25,9 @@ import (
 
 // imageResult is a decoded image, or why there is none.
 type imageResult struct {
-	img *Image
+	none      bool // a /None-only colour space marks no plate, even in knockout mode
+	omitPlate bool // overprint leaves this projected plate untouched
+	img       *Image
 	// unsupported names a feature that kept the image from being drawn;
 	// empty with img nil means the image is broken.
 	unsupported string
@@ -102,7 +104,7 @@ func (d *Document) decodeShared(ref pdf.Ref, s *pdf.Stream, res pdf.Dict, f *ima
 	}()
 	f.res = d.decodeImage(s.Dict, d.r.Raw(s), res)
 	if im := f.res.img; im != nil && !f.res.recovered && f.res.approx == "" {
-		im.resource = imageKey{d.id, ref}
+		im.resource.ref = ref
 	}
 	// Cached before the flight ends, so that a request finds one of them.
 	d.imgs.put(imageKey{d.id, ref}, f.res)
@@ -120,7 +122,7 @@ func (d *Document) decodeImage(dict pdf.Dict, raw []byte, res pdf.Dict) imageRes
 
 func (dc *imageDecoder) decode(dict pdf.Dict, raw []byte) {
 	d := dc.d
-	img := &Image{encoding: d.imageEncoding(dict)}
+	img := &Image{resource: imageKey{doc: d.sourceID}, encoding: d.imageEncoding(dict)}
 	img.Stencil = d.boolean(dict.Get("ImageMask"))
 	img.Interpolate = d.boolean(dict.Get("Interpolate"))
 	use := useColor
@@ -402,6 +404,12 @@ func (dc *imageDecoder) colorSpace(dict pdf.Dict, use planeUse) (*colorSpace, bo
 	cs, approx := dc.d.colorSpace(dict.Get("ColorSpace"), dc.res, 0)
 	if cs == nil || cs.kind == csPattern {
 		return nil, false
+	}
+	if use == useColor {
+		dc.out.none = cs.none
+		if pl := dc.d.plate; pl != nil {
+			dc.out.omitPlate = pl.omitted(cs)
+		}
 	}
 	if approx != "" {
 		dc.out.approx = approx
