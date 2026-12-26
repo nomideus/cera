@@ -359,6 +359,64 @@ func formNumber(s string) (float64, bool) {
 	return v, err == nil && !math.IsNaN(v) && !math.IsInf(v, 0)
 }
 
+func (f *formatScript) specialMask(s string) (string, string) {
+	digits := strings.Map(func(r rune) rune {
+		if r >= '0' && r <= '9' {
+			return r
+		}
+		return -1
+	}, s)
+	mask := map[int]string{0: "99999", 1: "99999-9999", 2: "(999) 999-9999", 3: "999-99-9999"}[f.special]
+	if f.special == 2 && len(digits) == 7 {
+		mask = "999-9999"
+	}
+	return digits, mask
+}
+
+// ValidateFormat checks a nonempty input against a recognized text-field
+// format or numeric range, without running JavaScript. Unlike Format it
+// reports unrecognized input instead of showing it unchanged. SetValue
+// remains the authority for type, length, permissions and range bounds.
+func (f *Field) ValidateFormat(v Value) error {
+	if f.Type != FieldText || v.Kind() != ValueText || v.Text() == "" {
+		return nil
+	}
+	text := v.Text()
+	invalid := func(kind string) error { return fmt.Errorf("%w: %s: expected %s", ErrInvalidValue, f.Name, kind) }
+	if f.scripts.rng != nil {
+		if _, ok := formNumber(text); !ok {
+			return invalid("a number")
+		}
+		if err := f.valid(v); err != nil {
+			return err
+		}
+	}
+	if spec := f.scripts.format; spec != nil {
+		switch spec.kind {
+		case 'n', 'p':
+			if _, ok := formNumber(text); !ok {
+				return invalid("a number")
+			}
+		case 'd', 't':
+			if _, ok := parseFormDate(text); !ok {
+				return invalid("a date or time")
+			}
+			if strings.ContainsAny(spec.pattern, "Hh") && !strings.Contains(text, ":") {
+				return invalid("a time")
+			}
+			if strings.ContainsAny(spec.pattern, "dy") && strings.Contains(text, ":") && !strings.ContainsAny(text, "/-. ") {
+				return invalid("a date")
+			}
+		case 's':
+			digits, mask := spec.specialMask(text)
+			if len(digits) != strings.Count(mask, "9") || strings.Trim(text, "0123456789() -+.") != "" {
+				return invalid(mask)
+			}
+		}
+	}
+	return nil
+}
+
 // text returns what a field shows for the value s, and whether in red. A
 // value the format does not understand is shown as it is.
 func (f *formatScript) text(s string) (string, bool) {
@@ -399,16 +457,7 @@ func (f *formatScript) text(s string) (string, bool) {
 		}
 		return formatDate(t, f.pattern), false
 	case 's':
-		digits := strings.Map(func(r rune) rune {
-			if r >= '0' && r <= '9' {
-				return r
-			}
-			return -1
-		}, s)
-		mask := map[int]string{0: "99999", 1: "99999-9999", 2: "(999) 999-9999", 3: "999-99-9999"}[f.special]
-		if f.special == 2 && len(digits) == 7 {
-			mask = "999-9999"
-		}
+		digits, mask := f.specialMask(s)
 		if len(digits) != strings.Count(mask, "9") {
 			return s, false
 		}

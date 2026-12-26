@@ -112,6 +112,10 @@ type TextOptions struct {
 	Annotations AnnotMode
 	// Form supplies field values, whose generated appearances add text.
 	Form *FormState
+	// ClipToBox excludes glyphs outside the displayed page box, including
+	// from the text index. Partially cropped replacement spans use the
+	// text of their remaining glyphs. Invisible OCR text inside is kept.
+	ClipToBox bool
 	// IgnoreStructure orders the text by its layout alone. Otherwise the
 	// structure tree of a tagged PDF orders the blocks it covers.
 	IgnoreStructure bool
@@ -132,7 +136,13 @@ func (p *Page) TextWith(ctx context.Context, opt TextOptions) (*PageText, error)
 	if !opt.IgnoreStructure {
 		ranks = p.doc.structRanks(p.index)
 	}
-	return layoutText(td.finish(), ranks, p.doc.rightToLeft()), err
+	var chars []TextChar
+	if opt.ClipToBox {
+		chars = td.finishInBox(p.Size())
+	} else {
+		chars = td.finish()
+	}
+	return layoutText(chars, ranks, p.doc.rightToLeft()), err
 }
 
 // rightToLeft reports a document that says it reads from right to left
@@ -215,6 +225,7 @@ type textMarked struct {
 type actualSpan struct {
 	text       string
 	start, end int
+	clipped    bool
 }
 
 func (d *textDevice) BeginMarkedContent(mc *MarkedContent) {
@@ -244,6 +255,22 @@ func (d *textDevice) EndMarkedContent() {
 	}
 }
 
+func (d *textDevice) finishInBox(w, h float64) []TextChar {
+	outside := func(c TextChar) bool {
+		b := c.Box
+		return !(b.X0 < w && b.X1 > 0 && b.Y0 < h && b.Y1 > 0)
+	}
+	// Without checking the whole span, a visible first glyph could
+	// reintroduce text from cropped glyphs via /ActualText.
+	for i := range d.chars {
+		c := &d.chars[i]
+		if c.group > 0 && outside(*c) {
+			d.spans[c.group-1].clipped = true
+		}
+	}
+	return slices.DeleteFunc(d.finish(), outside)
+}
+
 // finish puts the /ActualText on the glyphs it replaces and returns them.
 func (d *textDevice) finish() []TextChar {
 	for _, m := range d.mc {
@@ -252,7 +279,11 @@ func (d *textDevice) finish() []TextChar {
 		}
 	}
 	for _, s := range d.spans {
-		if s.end > s.start {
+		if s.clipped {
+			for i := s.start; i < s.end; i++ {
+				d.chars[i].group = 0
+			}
+		} else if s.end > s.start {
 			d.chars[s.start].Text = s.text
 			for i := s.start + 1; i < s.end; i++ {
 				d.chars[i].Text = ""

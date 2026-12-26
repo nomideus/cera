@@ -64,10 +64,12 @@ type formDatum struct {
 
 // formData returns the values of the state for export, in the order of
 // the form: of the fields that have a value, but for passwords.
-func (s *FormState) formData() []formDatum {
+func (s *FormState) formData() []formDatum { return s.filteredData(nil) }
+
+func (s *FormState) filteredData(allow func(*Field) bool) []formDatum {
 	var out []formDatum
 	for _, f := range s.form.Fields {
-		if f.Flags&FfPassword != 0 && f.Type == FieldText {
+		if f.Flags&FfPassword != 0 && f.Type == FieldText || allow != nil && !allow(f) {
 			continue // never exported (PDF 2.0, 12.7.5.3)
 		}
 		d := formDatum{name: f.Name}
@@ -282,7 +284,7 @@ func (s *FormState) ImportFDF(r io.Reader) error {
 	if err != nil {
 		return err
 	}
-	return s.setData(data)
+	return s.setData(data, nil)
 }
 
 // ImportXFDF is ImportFDF for XFDF data; rich text (value-richtext) is
@@ -296,7 +298,7 @@ func (s *FormState) ImportXFDF(r io.Reader) error {
 	if err != nil {
 		return err
 	}
-	return s.setData(data)
+	return s.setData(data, nil)
 }
 
 // readFormData reads form data, of maxFormDataBytes at most.
@@ -312,12 +314,16 @@ func readFormData(r io.Reader) ([]byte, error) {
 }
 
 // setData sets the fields data names.
-func (s *FormState) setData(data []formDatum) error {
+func (s *FormState) setData(data []formDatum, allow func(*Field) bool) error {
 	var fail FormDataError
 	for _, d := range data {
 		f := s.form.Field(d.name)
 		if f == nil {
 			fail.Unknown = append(fail.Unknown, d.name)
+			continue
+		}
+		if allow != nil && !allow(f) {
+			fail.Refused = append(fail.Refused, fmt.Errorf("%w: %s: excluded by field selection", ErrInvalidValue, f.Name))
 			continue
 		}
 		if d.unread != "" {

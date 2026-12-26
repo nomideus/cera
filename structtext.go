@@ -32,8 +32,21 @@ type StructChar struct {
 // their page each time. When ctx ends first, the text read until then is
 // returned with ErrDeadline.
 func (d *Document) StructText(ctx context.Context, e *StructElem) (string, error) {
+	return structReader(d.structPageText).text(ctx, e, true)
+}
+
+// StructText reads an element using the page boxes, rotations and layers of
+// this text index. With explicit layers or box clipping, read only the visible marked content,
+// since structure-level replacement text can include hidden descendants.
+func (x *TextIndex) StructText(ctx context.Context, e *StructElem) (string, error) {
+	return structReader(x.structPageText).text(ctx, e, x.opt.Layers == nil && !x.opt.ClipToBox)
+}
+
+type structReader func(context.Context, int) (*structPage, error)
+
+func (read structReader) text(ctx context.Context, e *StructElem, actual bool) (string, error) {
 	w := structTextWriter{hyphen: -1}
-	err := d.structContent(ctx, e, true, func(p *structPage, i int) { w.char(p, i) }, w.literal)
+	err := read.content(ctx, e, actual, func(p *structPage, i int) { w.char(p, i) }, w.literal)
 	return w.String(), err
 }
 
@@ -43,7 +56,7 @@ func (d *Document) StructText(ctx context.Context, e *StructElem) (string, error
 // where words break.
 func (d *Document) StructChars(ctx context.Context, e *StructElem) ([]StructChar, error) {
 	var out []StructChar
-	err := d.structContent(ctx, e, false, func(p *structPage, i int) {
+	err := structReader(d.structPageText).content(ctx, e, false, func(p *structPage, i int) {
 		out = append(out, StructChar{TextChar: p.text.Chars[i], Page: p.page})
 	}, nil)
 	return out, err
@@ -60,9 +73,18 @@ type StructRegion struct {
 // including content replaced by ActualText. Unlike StructChars it need
 // not copy all the characters of a large, multi-page element.
 func (d *Document) StructBounds(ctx context.Context, e *StructElem) ([]StructRegion, error) {
+	return structReader(d.structPageText).bounds(ctx, e)
+}
+
+// StructBounds locates the visible glyphs in the coordinate space of the index.
+func (x *TextIndex) StructBounds(ctx context.Context, e *StructElem) ([]StructRegion, error) {
+	return structReader(x.structPageText).bounds(ctx, e)
+}
+
+func (read structReader) bounds(ctx context.Context, e *StructElem) ([]StructRegion, error) {
 	var out []StructRegion
 	index := make(map[int]int)
-	err := d.structContent(ctx, e, false, func(p *structPage, i int) {
+	err := read.content(ctx, e, false, func(p *structPage, i int) {
 		box := p.text.Chars[i].Box
 		if box.Dx() <= 0 || box.Dy() <= 0 {
 			return
@@ -80,10 +102,10 @@ func (d *Document) StructBounds(ctx context.Context, e *StructElem) ([]StructReg
 	return out, err
 }
 
-// structContent calls char for each character of the content of e in
+// content calls char for each character of the content of e in
 // order, and when actual, literal for an ActualText that stands for the
 // content of an element.
-func (d *Document) structContent(ctx context.Context, e *StructElem, actual bool, char func(*structPage, int), literal func(s string, inline bool)) error {
+func (read structReader) content(ctx context.Context, e *StructElem, actual bool, char func(*structPage, int), literal func(s string, inline bool)) error {
 	if e == nil {
 		return nil
 	}
@@ -99,7 +121,7 @@ func (d *Document) structContent(ctx context.Context, e *StructElem, actual bool
 			case k.Elem != nil:
 				walk(k.Elem)
 			case k.MCID >= 0 && k.Page >= 0:
-				p, err := d.structPageText(ctx, k.Page)
+				p, err := read(ctx, k.Page)
 				if err != nil && firstErr == nil {
 					firstErr = err
 				}
@@ -147,12 +169,7 @@ func (d *Document) structPageText(ctx context.Context, i int) (*structPage, erro
 	if text == nil {
 		return nil, err
 	}
-	p := &structPage{page: i, text: text, byMCID: map[int][]int32{}}
-	for n := range text.Chars {
-		if id := text.Chars[n].MCID; id >= 0 {
-			p.byMCID[id] = append(p.byMCID[id], int32(n))
-		}
-	}
+	p := indexMarkedContent(i, text)
 	if err != nil {
 		if errors.Is(err, ErrDeadline) {
 			return p, err
@@ -273,4 +290,23 @@ func (w *structTextWriter) space() {
 // String returns the text written, without the space at its end.
 func (w *structTextWriter) String() string {
 	return strings.TrimSuffix(string(w.b), " ")
+}
+
+func indexMarkedContent(i int, text *PageText) *structPage {
+	p := &structPage{page: i, text: text, byMCID: map[int][]int32{}}
+	for n := range text.Chars {
+		if id := text.Chars[n].MCID; id >= 0 {
+			p.byMCID[id] = append(p.byMCID[id], int32(n))
+		}
+	}
+	return p
+}
+
+func (x *TextIndex) structPageText(ctx context.Context, i int) (*structPage, error) {
+	entry, err := x.indexed(ctx, i)
+	if err != nil {
+		return nil, err
+	}
+	entry.structOnce.Do(func() { entry.marked = indexMarkedContent(i, entry.text) })
+	return entry.marked, nil
 }
