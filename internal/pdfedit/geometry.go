@@ -528,15 +528,30 @@ func (b *builder) moveDests() {
 			b.change(x, root, pdf.Entry{Key: k, Val: v})
 		}
 	}
-	// The annotations of the pages that are written.
-	for _, p := range b.doc.Pages {
+	// Direct annotation dictionaries never enter the indirect-object queue.
+	// Start from movePages' transformed rectangles, so updating a link
+	// destination cannot revert the annotation geometry on its source page.
+	for i, p := range b.doc.Pages {
 		if p.Src != b.doc.Base || !p.Own {
 			continue
 		}
-		if page, err := x.pageDict(p); err == nil {
-			arr, _ := x.resolve(page.Get("Annots")).Array()
-			for _, e := range arr {
-				push(e)
+		page, err := x.pageDict(p)
+		if err != nil {
+			continue
+		}
+		annots := x.resolve(page.Get("Annots"))
+		if b.pageAnnots != nil && !b.pageAnnots[i].IsNull() {
+			annots = b.pageAnnots[i]
+		}
+		if moved, changed := walk(annots, 0); changed {
+			if b.pageAnnots == nil {
+				b.pageAnnots = make([]pdf.Object, len(b.doc.Pages))
+			}
+			b.pageAnnots[i] = moved
+		}
+		if action, changed := walk(page.Get("AA"), 0); changed {
+			if ref, ok := x.d.PageRef(p.Index + 1); ok {
+				b.change(x, ref, pdf.Entry{Key: "AA", Val: action})
 			}
 		}
 	}

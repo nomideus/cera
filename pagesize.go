@@ -3,6 +3,7 @@ package cera
 import (
 	"errors"
 	"fmt"
+	"image/color"
 	"math"
 
 	"github.com/timzifer/cera/internal/pdf"
@@ -146,6 +147,30 @@ func (e *Editor) SetPageBox(i int, box PageBox, r Rect) error {
 	return nil
 }
 
+// ResizeTaggedPage is ResizePage with an additional structure safeguard.
+// It refuses a tagged page with pattern resources because wrapping it in
+// a form would move its MCIDs out of the scope of the page's parent tree.
+// It accepts ordinary untagged pages too.
+func (e *Editor) ResizeTaggedPage(i int, width, height float64, fit Fit) error {
+	if err := e.check(i); err != nil {
+		return err
+	}
+	ep := &e.pages[i]
+	if ep.src != nil {
+		pg, err := ep.src.Page(ep.index)
+		if err != nil {
+			return err
+		}
+		if pg.dict.Has("StructParents") {
+			resources := ep.src.dict(pg.dict.Get("Resources"))
+			if ep.src.dict(resources.Get("Pattern")).Len() > 0 {
+				return fmt.Errorf("cera: resizing page %d with pattern resources would detach marked content", i+1)
+			}
+		}
+	}
+	return e.ResizePage(i, width, height, fit)
+}
+
 // ResizePage makes page i a page of width by height points, as it is
 // displayed: what it shows — its CropBox — is put on the new page as fit
 // says, and nothing else of it. Its annotations move with the content, and
@@ -162,7 +187,8 @@ func (e *Editor) SetPageBox(i int, box PageBox, r Rect) error {
 // elements no longer lead to their content. What lay outside the CropBox
 // is still in the file and no longer shown.
 // Destinations that name a place on the page by coordinates — of links, of
-// the outline — are not moved; they are off by what the page was scaled.
+// the outline — move with the target page. Destination zoom values
+// stay unchanged. Use ResizeTaggedPage to reject lossy structure changes.
 // The text of form fields keeps its size in a rectangle that changed, and
 // borders their width.
 //
@@ -266,6 +292,9 @@ type Sheet struct {
 	Width, Height float64
 	Columns, Rows int
 	Margin, Gap   float64
+	// TrimMarks draws black marks just outside each placed page. Leave
+	// at least 8 points of margin and 16 points between placements.
+	TrimMarks bool
 }
 
 // AddSheets inserts, before page at (NumPages to append), sheets with
@@ -286,8 +315,11 @@ func (e *Editor) AddSheets(at int, src *Document, s Sheet, pages ...int) error {
 	if src == nil {
 		return errors.New("cera: no document to take pages from")
 	}
-	if s.Columns < 1 || s.Rows < 1 || s.Columns*s.Rows > 1<<12 {
+	if s.Columns < 1 || s.Rows < 1 || s.Columns > (1<<12)/s.Rows {
 		return fmt.Errorf("cera: %d by %d pages on a sheet", s.Columns, s.Rows)
+	}
+	if s.TrimMarks && (s.Margin < 8 || (s.Columns > 1 || s.Rows > 1) && s.Gap < 16) {
+		return errors.New("cera: trim marks need margin >= 8 and gap >= 16 points")
 	}
 	cw := (s.Width - 2*s.Margin - float64(s.Columns-1)*s.Gap) / float64(s.Columns)
 	ch := (s.Height - 2*s.Margin - float64(s.Rows-1)*s.Gap) / float64(s.Rows)
@@ -330,6 +362,9 @@ func (e *Editor) AddSheets(at int, src *Document, s Sheet, pages ...int) error {
 				y := s.Margin + float64(k/s.Columns)*(ch+s.Gap)
 				f := min(cw/w, ch/h)
 				r := Rect{x + (cw-f*w)/2, y + (ch-f*h)/2, x + (cw+f*w)/2, y + (ch+f*h)/2}
+				if s.TrimMarks {
+					drawTrimMarks(c, r)
+				}
 				if err := c.DrawPage(src, p, r); err != nil {
 					failed = err
 					return
@@ -345,4 +380,23 @@ func (e *Editor) AddSheets(at int, src *Document, s Sheet, pages ...int) error {
 		}
 	}
 	return nil
+}
+
+// Two 5pt strokes at each corner with 2pt clearance from the artwork.
+// The page's displayed bounds are the cut target, not its ink bounds.
+func drawTrimMarks(c *Canvas, r Rect) {
+	for _, x := range []float64{r.X0, r.X1} {
+		left := x + 2
+		if x == r.X0 {
+			left = x - 7
+		}
+		for _, y := range []float64{r.Y0, r.Y1} {
+			top := y + 2
+			if y == r.Y0 {
+				top = y - 7
+			}
+			c.FillRect(Rect{left, y - .2, left + 5, y + .2}, color.Black)
+			c.FillRect(Rect{x - .2, top, x + .2, top + 5}, color.Black)
+		}
+	}
 }
