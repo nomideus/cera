@@ -34,3 +34,17 @@ func TestEmbeddedContent(t *testing.T) {
 		t.Fatal(err)
 	}
 }
+
+func TestAttachmentContentDigest(t *testing.T) {
+	d := editOpen(t, attachmentsFile())
+	for _, a := range d.Attachments() {
+		raw := readAttachment(t, a)
+		sum, n, err := a.ContentDigest(t.Context(), int64(len(raw)))
+		if err != nil || sum != sha256.Sum256([]byte(raw)) || n != int64(len(raw)) {
+			t.Fatalf("%s: %v %d", a.Name, err, n)
+		}
+		if got, _, err := a.ContentDigest(t.Context(), int64(len(raw)-1)); err == nil || got != [32]byte{} {
+			t.Fatal("partial fingerprint")
+		}
+	}
+}
