@@ -154,3 +154,48 @@ func TestBatchObjectIdentityAndResources(t *testing.T) {
 		t.Fatal("ignored cancellation")
 	}
 }
+
+func TestReplacementPreservesTJOriginAndAdvance(t *testing.T) {
+	objs := redactObjs("")
+	objs[1] = "<</Type/Catalog/Pages 2 0 R>>"
+	objs[3] = "<</Type/Page/Parent 2 0 R/Contents 5 0 R/Rotate 90>>"
+	objs[5] = testpdf.Stream("", []byte("BT /F1 20 Tf 80 Tz 2 Ts 10 120 Td [-1000 () -1000 (Hel) 40 (lo) -1400] TJ (USD) Tj ET"))
+	d, err := Open(testpdf.File{Objs: objs, Trailer: "/Root 1 0 R"}.Bytes())
+	if err != nil {
+		t.Fatal(err)
+	}
+	before := editContents(t, d, 0)
+	if len(before) != 2 || before[0].ReadOnly {
+		t.Fatal(before)
+	}
+	var b bytes.Buffer
+	edits := []ObjectEdit{{ID: before[0].ID, Text: "Hi"}}
+	if err = d.WriteObjectCopy(t.Context(), &b, edits); err != nil {
+		t.Fatal(err)
+	}
+	result, err := Open(b.Bytes())
+	if err != nil {
+		t.Fatal(err)
+	}
+	after := editContents(t, result, 0)
+	if len(after) != 2 || after[0].Text != "Hi" || after[1].Text != "USD" {
+		t.Fatal(after)
+	}
+	for i, a := range after {
+		orig := before[i]
+		if math.Abs(a.Bounds.X0-orig.Bounds.X0)+math.Abs(a.Bounds.Y0-orig.Bounds.Y0) > .001 {
+			t.Fatalf("text moved: %+v -> %+v", orig, a)
+		}
+	}
+	// Neither the leading nor the trailing shift is room for extra glyphs.
+	b.Reset()
+	edits[0].Text = "HelloX"
+	if err = d.WriteObjectCopy(t.Context(), &b, edits); err == nil || b.Len() != 0 {
+		t.Fatal("used spacing as writable area")
+	}
+	// The compensating movement in the edited file must not become extra width.
+	edits[0] = ObjectEdit{ID: after[0].ID, Text: "Hello"}
+	if err = result.WriteObjectCopy(t.Context(), &b, edits); err == nil || b.Len() != 0 {
+		t.Fatal("used compensating advance as writable area")
+	}
+}
