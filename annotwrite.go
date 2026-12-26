@@ -320,7 +320,7 @@ func (a NewAnnotation) checked(added bool) (NewAnnotation, error) {
 // that the editor adds gets the next index after those and after the ones
 // added before it.
 type annotEdits struct {
-	redirect map[int]int
+	redirect map[int]LinkTarget
 	n        int                    // entries of /Annots
 	set      map[int]*NewAnnotation // annotations of the document that change
 	gone     map[int]bool           // removed ones
@@ -677,7 +677,7 @@ func (e *Editor) annotPatches(patches []pdfedit.Patch, objs *[]pdf.Object) []pdf
 				continue
 			}
 			if destination, ok := ae.redirect[pos]; ok && aligned {
-				target := w.link(&LinkTarget{Page: destination, Fit: "Fit"})
+				target := w.link(&destination)
 				// A malformed PDF can share the same annotation between pages.
 				// Replace only this slot, leaving unrelated references intact.
 				_, indirect := o.Ref()
