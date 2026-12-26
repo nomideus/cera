@@ -106,6 +106,7 @@ type ImportOptions struct {
 // It is not safe for concurrent use, but the documents it uses may be
 // rendered while it is. Its methods change nothing when they fail.
 type Editor struct {
+	tagCorrections   []pdfedit.Patch
 	cleanPageContent bool // only enabled by WriteCleanCopy
 	changeFields     map[*Field]FieldChange
 	// lastID is the identity given to a page last; outline is the outline
@@ -382,7 +383,7 @@ func (e *Editor) plan() pdfedit.Doc {
 	).Object()}
 	e.gen = &editFonts{objs: &doc.Objects}
 	defer func() { e.gen = nil }()
-	doc.Patches = e.fieldPatches(&doc.Objects)
+	doc.Patches = append(e.fieldPatches(&doc.Objects), e.tagCorrections...)
 	if e.base != nil {
 		doc.Patches = e.annotPatches(doc.Patches, &doc.Objects)
 	}

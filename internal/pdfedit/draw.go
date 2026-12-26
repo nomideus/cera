@@ -88,11 +88,14 @@ func (b *builder) addStream(data []byte) pdf.Object {
 
 // blank returns a page made by the editor: of the size asked for, with
 // what is drawn on it.
-func (b *builder) blank(p Page) pdf.Object {
+func (b *builder) blank(p Page, i int) pdf.Object {
 	page := pdf.NewDict(
 		pdf.Entry{Key: "MediaBox", Val: pdf.Array{pdf.Integer(0), pdf.Integer(0), pdf.Real(p.Width), pdf.Real(p.Height)}.Object()},
 		pdf.Entry{Key: "Resources", Val: pdf.NewDict().Object()},
 	)
+	if v := p.Tagged; v != nil {
+		page = page.With("Resources", v.Resources.Object()).With("Contents", v.Contents).With("StructParents", pdf.Integer(int64(i)))
+	}
 	if len(p.Draws) > 0 {
 		page = b.drawn(page, func(o pdf.Object) pdf.Object { return o }, p.Draws)
 	}
