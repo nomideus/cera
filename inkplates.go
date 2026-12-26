@@ -152,6 +152,7 @@ func (p *Page) RenderInks(ctx context.Context, opt RenderOptions, ink InkOptions
 	if box.Empty() || box.Dx() > budget || box.Dy() > 1<<22 || int64(box.Dx())*int64(box.Dy()) > 1<<31 {
 		return s, errors.New("cera: invalid ink region")
 	}
+	s.PeakAt = box.Min
 	inv := inkInventory{names: slices.Clone(processNames[:])}
 	rows := max(1, budget/box.Dx())
 	band := opt.Band

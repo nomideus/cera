@@ -143,3 +143,63 @@ func TestInkNoAlternateOrSilentTruncation(t *testing.T) {
 		t.Fatal("failed to reject overlong DeviceN", err)
 	}
 }
+
+func TestInkNoneCannotKnockOut(t *testing.T) {
+	const resources = `/Resources <<
+ /ColorSpace <<
+ /Blank [/Separation /None /DeviceGray <</FunctionType 2 /Domain [0 1] /C0 [1] /C1 [0] /N 1>>]
+ /Unused [/DeviceN [/None] /DeviceGray <</FunctionType 2 /Domain [0 1] /C0 [1] /C1 [0] /N 1>>]
+ /BlankIndex [/Indexed /Blank 1 <00ff>]
+ >>
+ /XObject << /Im 100 0 R >>
+ /Shading << /Shade << /ShadingType 2 /ColorSpace /Unused /Coords [0 0 200 0] /Function << /FunctionType 2 /Domain [0 1] /C0 [1] /C1 [1] /N 1 >> >> >>
+ >>`
+	stream := testpdf.Stream("/Subtype /Image /Width 1 /Height 1 /ColorSpace /Blank /BitsPerComponent 8", []byte{255})
+	for _, mark := range []string{"q 200 0 0 100 0 0 cm /Im Do Q", "/Shade sh", "/BlankIndex cs 1 scn 0 0 200 100 re f"} {
+		d, err := Open(buildPDF([]string{"1 0 0 0 k 0 0 200 100 re f " + mark}, resources, stream))
+		if err != nil {
+			t.Fatal(err)
+		}
+		page, _ := d.Page(0)
+		result, err := page.RenderInks(t.Context(), RenderOptions{}, InkOptions{Limit: 90}, nil)
+		if err != nil || result.Exceeded != 20000 || result.Peak != 100 {
+			t.Errorf("mark %s: %+v %v", mark, result, err)
+		}
+	}
+}
+
+func TestInkRegionalPeakOnBlank(t *testing.T) {
+	d, err := Open(buildPDF([]string{"q Q"}, ""))
+	if err != nil {
+		t.Fatal(err)
+	}
+	p, _ := d.Page(0)
+	reg := image.Rect(9, 3, 70, 65)
+	s, err := p.RenderInks(t.Context(), RenderOptions{Region: reg}, InkOptions{}, nil)
+	if err != nil || !s.PeakAt.In(reg) || s.Peak != 0 {
+		t.Fatal(s, err)
+	}
+}
+
+func TestICCProofViewConversion(t *testing.T) {
+	d, err := Open(toyPatchPDF("", ""))
+	if err != nil {
+		t.Fatal(err)
+	}
+	v, err := d.ProofView(readToyProfile(t))
+	if err != nil {
+		t.Fatal(err)
+	}
+	extract := func(d *Document) []byte {
+		p, _ := d.Page(0)
+		img := image.NewRGBA(p.Bounds(1))
+		if err := p.Render(t.Context(), img, RenderOptions{}); err != nil {
+			t.Fatal(err)
+		}
+		return img.Pix
+	}
+	baseline := extract(d)
+	if bytes.Equal(extract(v), baseline) || !bytes.Equal(extract(d), baseline) {
+		t.Fatal("proof must affect only the selected view")
+	}
+}

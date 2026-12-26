@@ -1012,7 +1012,7 @@ func (in *interp) drawImage(r *imageResult) {
 		}
 		return
 	}
-	if r.omitPlate && in.overprint && in.gs.opFill {
+	if r.none || r.omitPlate && in.overprint && in.gs.opFill {
 		return
 	}
 	if img.softMask && in.gs.smask != nil {

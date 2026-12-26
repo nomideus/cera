@@ -190,7 +190,7 @@ func (in *interp) paintPattern(stroke bool, box image.Rectangle) {
 				in.st.Errors++
 				return
 			}
-			if !in.keepPlate(cs.base, comps[:], op) {
+			if cs.base.none || !in.keepPlate(cs.base, comps[:], op) {
 				return
 			}
 			r, g, b := in.doc.colorOf(cs.base, comps[:cs.base.n])
@@ -201,8 +201,8 @@ func (in *interp) paintPattern(stroke bool, box image.Rectangle) {
 	}
 	in.paint = Paint{Color: color.RGBA{A: a}}
 	in.st.Shadings++
-	if !p.e.shading.omitPlate || !in.overprint || !op {
-		in.dev.FillShading(p.e.shading.full, p.m, &in.paint)
+	if e := p.e.shading; !e.none && (!e.omitPlate || !in.overprint || !op) {
+		in.dev.FillShading(e.full, p.m, &in.paint)
 	}
 }
 
@@ -217,7 +217,7 @@ func (in *interp) shadingOp(sc *content.Scanner, res pdf.Dict) {
 	if e.feature != "" {
 		in.st.unsupported(e.feature)
 	}
-	if e.omitPlate && in.overprint && in.gs.opFill {
+	if e.none || e.omitPlate && in.overprint && in.gs.opFill {
 		return
 	}
 	if e.plain == nil {

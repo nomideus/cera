@@ -25,6 +25,7 @@ import (
 
 // imageResult is a decoded image, or why there is none.
 type imageResult struct {
+	none      bool // a /None-only colour space marks no plate, even in knockout mode
 	omitPlate bool // overprint leaves this projected plate untouched
 	img       *Image
 	// unsupported names a feature that kept the image from being drawn;
@@ -404,8 +405,11 @@ func (dc *imageDecoder) colorSpace(dict pdf.Dict, use planeUse) (*colorSpace, bo
 	if cs == nil || cs.kind == csPattern {
 		return nil, false
 	}
-	if pl := dc.d.plate; pl != nil && use == useColor {
-		dc.out.omitPlate = pl.omitted(cs)
+	if use == useColor {
+		dc.out.none = cs.none
+		if pl := dc.d.plate; pl != nil {
+			dc.out.omitPlate = pl.omitted(cs)
+		}
 	}
 	if approx != "" {
 		dc.out.approx = approx

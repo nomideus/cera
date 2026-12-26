@@ -65,9 +65,9 @@ type Shading struct {
 // background) and for patterns (full); feature names why it cannot be
 // drawn, or is empty for a broken one.
 type shadingEntry struct {
-	omitPlate   bool
-	full, plain *Shading
-	feature     string
+	none, omitPlate bool
+	full, plain     *Shading
+	feature         string
 }
 
 // Bounds of what is read.
@@ -115,6 +115,7 @@ func (d *Document) readShading(o pdf.Object, res pdf.Dict) *shadingEntry {
 	if cs == nil || cs.kind == csPattern || kind < 1 || kind > 7 {
 		return e
 	}
+	e.none = cs.none
 	if d.plate != nil {
 		e.omitPlate = d.plate.omitted(cs)
 	}
