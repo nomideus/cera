@@ -45,6 +45,9 @@ type Attachment struct {
 	// "Alternative" or "Data".
 	Relationship string
 
+	// Key is the name tree key, which can differ from Name.
+	Key    string
+	spec   pdf.Object
 	doc    *Document
 	stream *pdf.Stream
 }
@@ -151,7 +154,7 @@ func (d *Document) attachment(o pdf.Object, name string) *Attachment {
 	if s == nil {
 		return nil
 	}
-	a := &Attachment{Name: name, Size: -1, doc: d, stream: s}
+	a := &Attachment{Key: name, spec: o, Name: name, Size: -1, doc: d, stream: s}
 	for _, key := range []pdf.Name{"UF", "F"} {
 		if n := textString(d.resolve(fs.Get(key))); n != "" {
 			a.Name = n

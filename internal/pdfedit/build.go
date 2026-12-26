@@ -39,6 +39,8 @@ type Page struct {
 // Doc is what is written: the pages of the edited document Base (nil for
 // a new one) and others, in order.
 type Doc struct {
+	// Package holds catalogue entries of a newly created PDF with embedded files.
+	Package []pdf.Entry
 	// ContentOnly is internal to the checked, non-incremental content rewrite.
 	// Keep only page geometry and content. No source navigation, form, private
 	// catalog, side trees, file ID or annotation can reintroduce the old data.
@@ -769,6 +771,9 @@ func (b *builder) catalogDict() (pdf.Dict, error) {
 				break
 			}
 		}
+	}
+	for _, entry := range b.doc.Package {
+		entries = append(entries, pdf.Entry{Key: entry.Key, Val: b.mapOwn(entry.Val)})
 	}
 	if oc := b.ocProperties(); !oc.IsNull() {
 		entries = append(entries, pdf.Entry{Key: "OCProperties", Val: oc})
