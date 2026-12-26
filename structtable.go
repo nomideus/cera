@@ -87,21 +87,55 @@ func (c StructCell) Spanned(row, col int) bool {
 // when ctx ends first, the table is returned with the text read until
 // then and ErrDeadline.
 func (d *Document) Table(ctx context.Context, e *StructElem) (*StructTable, error) {
+	return d.TableWithLimits(ctx, e, TableLimits{})
+}
+
+// TableLimits lowers the limits on a tagged table for clients such as a
+// page preview. Non-positive values select the document defaults.
+type TableLimits struct {
+	Rows, Columns, Slots int
+	// TextBytes is the total UTF-8 size of distinct cell contents to retain.
+	TextBytes int
+}
+
+// TableWithLimits is like [Document.Table], but caps row collection, grid
+// allocation and retained text. Truncated is true if any content was omitted.
+func (d *Document) TableWithLimits(ctx context.Context, e *StructElem, limits TableLimits) (*StructTable, error) {
+	if limits.Rows <= 0 || limits.Rows > maxStructNodes {
+		limits.Rows = maxStructNodes
+	}
+	if limits.Columns <= 0 || limits.Columns > maxTableCols {
+		limits.Columns = maxTableCols
+	}
+	if limits.Slots <= 0 || limits.Slots > maxTableSlots {
+		limits.Slots = maxTableSlots
+	}
+	limits.Rows = min(limits.Rows, limits.Slots)
 	if e == nil {
 		return nil, errors.New("cera: no table")
 	}
 	t := &StructTable{Elem: e, tree: d.Structure()}
+	remaining := limits.Slots
 	var cells [][]*StructElem // of each row
 	var walk func(e *StructElem, section string)
 	walk = func(e *StructElem, section string) {
 		for c := range e.Children() {
+			if len(t.Rows) >= limits.Rows && c.Role != "Caption" {
+				t.Truncated = true
+				return
+			}
 			switch c.Role {
 			case "TR":
 				row := StructRow{Elem: c, Section: section, Page: c.Page, BBox: c.Attr().BBox}
 				var cs []*StructElem
 				for k := range c.Children() {
 					if k.Role == "TH" || k.Role == "TD" {
+						if len(cs) >= limits.Columns || remaining == 0 {
+							t.Truncated = true
+							break
+						}
 						cs = append(cs, k)
+						remaining--
 					}
 				}
 				t.Rows = append(t.Rows, row)
@@ -134,12 +168,15 @@ func (d *Document) Table(ctx context.Context, e *StructElem) (*StructTable, erro
 				col++
 			}
 			a := c.Attr()
-			rs, span := min(a.RowSpan, len(t.Rows)-r), min(a.ColSpan, maxTableCols-col)
+			rs, span := min(a.RowSpan, len(t.Rows)-r), min(a.ColSpan, limits.Columns-col)
+			if span < a.ColSpan {
+				t.Truncated = true
+			}
 			if span <= 0 {
 				t.Truncated = true
 				break
 			}
-			if need := (col + span) * len(t.Rows); need > maxTableSlots {
+			if need := (col + span) * len(t.Rows); need > limits.Slots {
 				t.Truncated = true
 				break
 			}
@@ -160,10 +197,26 @@ func (d *Document) Table(ctx context.Context, e *StructElem) (*StructTable, erro
 	}
 
 	var firstErr error
+	bytesLeft := limits.TextBytes
 	made := make([]StructCell, len(all))
 	for i, p := range all {
 		a := p.e.Attr()
-		text, err := d.StructText(ctx, p.e)
+		var text string
+		var err error
+		if limits.TextBytes <= 0 || bytesLeft > 0 {
+			text, err = d.StructText(ctx, p.e)
+			if limits.TextBytes > 0 {
+				if len(text) > bytesLeft {
+					t.Truncated = true
+					text = ""
+					bytesLeft = 0
+				} else {
+					bytesLeft -= len(text)
+				}
+			}
+		} else {
+			t.Truncated = true
+		}
 		if err != nil && firstErr == nil {
 			firstErr = err
 		}
