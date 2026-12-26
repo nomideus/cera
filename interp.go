@@ -902,6 +902,10 @@ func (in *interp) drawXObject(ref pdf.Ref, s *pdf.Stream, res pdf.Dict, depth in
 		r := doc.image(ref, s, res)
 		in.drawImage(&r)
 	case "Form":
+		if v, ok := in.dev.(*placementVisitor); ok {
+			v.seePlacement(in, s)
+			return
+		}
 		in.form(s, res, depth)
 	case "PS":
 	default:
