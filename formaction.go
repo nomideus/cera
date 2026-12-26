@@ -349,6 +349,13 @@ var ErrSubmitDocument = errors.New("cera: the action submits the document, not t
 // fields without a value unless the action asks for them. cera sends
 // nothing. It returns [ErrSubmitDocument] for the format "PDF".
 func (s *FormState) Submission(a WidgetAction) (body []byte, contentType string, err error) {
+	return s.SubmissionSelected(a, nil)
+}
+
+// SubmissionSelected builds the same payload with a host-provided filter.
+// The filter can only remove fields. It cannot opt passwords or fields
+// with NoExport back in.
+func (s *FormState) SubmissionSelected(a WidgetAction, allow func(*Field) bool) (body []byte, contentType string, err error) {
 	if a.Kind != "SubmitForm" {
 		return nil, "", fmt.Errorf("cera: a %s action submits nothing", a.Kind)
 	}
@@ -357,12 +364,13 @@ func (s *FormState) Submission(a WidgetAction) (body []byte, contentType string,
 	}
 	empty := a.Flags&(1<<1) != 0 // IncludeNoValueFields
 	var data []formDatum
-	fields := a.fields(s.form)
-	for _, d := range s.formData() {
-		f := s.form.Field(d.name)
-		if f == nil || !slices.Contains(fields, f) || f.Flags&FfNoExport != 0 {
-			continue
-		}
+	fields := map[*Field]bool{}
+	for _, f := range a.fields(s.form) {
+		fields[f] = true
+	}
+	for _, d := range s.filteredData(func(f *Field) bool {
+		return fields[f] && f.Flags&FfNoExport == 0 && (allow == nil || allow(f))
+	}) {
 		if !empty && (len(d.values) == 0 || len(d.values) == 1 && d.values[0] == "") {
 			continue
 		}

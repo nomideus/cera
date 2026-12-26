@@ -83,9 +83,10 @@ func (a *xrefAcc) put(num int32, e rawEntry) {
 // repair builds a new table and the document swaps it in; objects already
 // handed out stay valid.
 type table struct {
-	dense  []xentry          // object number < len(dense)
-	sparse map[int32]*xentry // all others
-	nums   []int32           // every object number with an entry, ascending
+	sections []revisionSection
+	dense    []xentry          // object number < len(dense)
+	sparse   map[int32]*xentry // all others
+	nums     []int32           // every object number with an entry, ascending
 
 	trailer  Dict
 	repaired bool

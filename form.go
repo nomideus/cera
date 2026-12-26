@@ -70,6 +70,8 @@ const (
 
 // Form is the interactive form of a document (/AcroForm).
 type Form struct {
+	showOnce sync.Once
+	showable map[*Widget]bool
 	// Fields are the terminal fields, in tree order.
 	Fields []*Field
 	// NeedAppearances is /NeedAppearances: widget appearances must be

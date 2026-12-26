@@ -46,10 +46,12 @@ func (d *Document) findStartxref() (int64, error) {
 
 // xrefReader collects the entries of the sections of a /Prev chain.
 type xrefReader struct {
-	d   *Document
-	acc xrefAcc
-	sec int32 // the section being read, counting from 1
-	stm bool  // reading the /XRefStm part of a hybrid section
+	sections []revisionSection
+	after    int64
+	d        *Document
+	acc      xrefAcc
+	sec      int32 // the section being read, counting from 1
+	stm      bool  // reading the /XRefStm part of a hybrid section
 	// last is the offset of the newest section, lastStream whether it
 	// is a cross-reference stream.
 	last       int64
@@ -66,6 +68,7 @@ func (d *Document) loadXref() (*table, error) {
 	x := &xrefReader{d: d, seenKey: map[Name]bool{}}
 	err := x.load()
 	t := newTable(&x.acc)
+	t.sections = x.sections
 	t.startxref, t.xrefStream = x.last, x.lastStream
 	t.trailer = NewDict(x.trailer...)
 	if len(x.trailer) == 0 {
@@ -97,6 +100,7 @@ func (x *xrefReader) load() error {
 		if err != nil {
 			return err
 		}
+		x.sections = append(x.sections, revisionSection{off, x.after})
 		x.mergeTrailer(tr)
 		// A hybrid file keeps a second, stream-shaped section for the
 		// objects its table deliberately hides from old readers: those
@@ -160,6 +164,7 @@ func (x *xrefReader) readSection(off int64) (tr Dict, err error) {
 		}
 		if p.lex.isKeyword(t, "xref") {
 			tr, err = x.readTable(p)
+			x.after = off + int64(p.lex.pos)
 			return err
 		}
 		p.lex.pos = 0
@@ -175,6 +180,7 @@ func (x *xrefReader) readSection(off int64) (tr Dict, err error) {
 			x.lastStream = true
 		}
 		tr, err = x.readStream(s)
+		x.after = off + int64(p.lex.pos)
 		return err
 	})
 	return tr, err
