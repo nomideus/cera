@@ -37,6 +37,8 @@ type TextChar struct {
 	// content. Widget identifies a form appearance.
 	Appearance int32
 	Widget     bool
+	// Repeated reports a coincident copy suppressed during layout.
+	Repeated bool
 	// MCID is the marked-content identifier of the innermost sequence
 	// around the glyph that has one, which ties it to the structure tree
 	// of a tagged PDF; -1 when there is none.

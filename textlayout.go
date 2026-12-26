@@ -170,6 +170,7 @@ func dropCopies(chars []TextChar) []TextChar {
 					d := &out[j]
 					if d.Text == c.Text && sameDir(d.Dir, c.Dir) && math.Abs(d.Size-c.Size) <= 0.05*c.Size &&
 						math.Hypot(d.Origin[0]-c.Origin[0], d.Origin[1]-c.Origin[1]) < tol {
+						d.Repeated = true
 						copied = true
 						break search
 					}
