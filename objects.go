@@ -27,6 +27,7 @@ type PageObject struct {
 	ID         string
 	Kind       string // text, image
 	Text, Font string
+	TextOrigin [2]float64 // first glyph's baseline origin in displayed points
 	Bounds     Rect
 	Depth      int
 	ReadOnly   bool
@@ -49,6 +50,7 @@ type paintObject struct {
 	start, end               int
 	state                    textState
 	ctm, before, after, line Matrix
+	lead, width              float64 // first glyph offset and occupied width in text space
 	ref                      pdf.Ref
 }
 
@@ -176,6 +178,9 @@ func (p *objectProbe) ShowText(run *GlyphRun, mode TextMode) {
 	x.Kind = "text"
 	x.Font = f.Name()
 	x.ReadOnly = x.ReadOnly || f.Type3() || f.Vertical() || f.bad || f.composite() && !f.cmap.IsIdentity()
+	x.TextOrigin = [2]float64{run.Glyphs[0].M[4], run.Glyphs[0].M[5]}
+	inv, invertible := x.before.Mul(x.ctm).Invert()
+	x.ReadOnly = x.ReadOnly || !invertible
 	asc, desc := f.Metrics()
 	var text strings.Builder
 	for i, g := range run.Glyphs {
@@ -189,6 +194,18 @@ func (p *objectProbe) ShowText(run *GlyphRun, mode TextMode) {
 			s = "�"
 		}
 		text.WriteString(s)
+		// TJ adjustments may occur before and after the actual text. Measure
+		// the glyphs in the original text space, independent of page rotation.
+		if !x.ReadOnly {
+			pos := g.M.Mul(inv)[4]
+			if i == 0 {
+				x.lead = pos
+			}
+			if pos < x.lead-.01 {
+				x.ReadOnly = true
+			}
+			x.width = max(x.width, pos-x.lead+g.Advance*x.state.size*x.state.scale)
+		}
 		b := QuadOf(Rect{0, desc, g.Advance, asc}).Transform(g.M).Bounds()
 		if i == 0 {
 			x.Bounds = b
@@ -373,9 +390,9 @@ func (x paintObject) showReplacement(out *csw, text string, encodings map[*Font]
 	if !ok {
 		return ErrObjectEdit
 	}
-	width := x.after.Mul(inv)[4]
+	pen := x.after.Mul(inv)[4]
 	var buf []byte
-	advance := 0.
+	advance, width := 0., 0.
 	for _, ch := range text {
 		code, ok := codes[ch]
 		if !ok || f.glyphIndex(code) == 0 {
@@ -388,15 +405,21 @@ func (x paintObject) showReplacement(out *csw, text string, encodings map[*Font]
 			space += ts.wordSpace
 		}
 		buf = append(buf, byte(code))
-		advance += (f.advance(code)*ts.size + space) * ts.scale
+		if advance < -.01 {
+			return ErrObjectEdit
+		}
+		advance += f.advance(code) * ts.size * ts.scale
+		width = max(width, advance)
+		advance += space * ts.scale
 	}
-	if !(advance > 0 && width > 0 && advance <= width+0.01) {
-		return fmt.Errorf("%w: replacement %.2f exceeds available %.2f", ErrObjectEdit, advance, width)
+	if !(width > 0 && width <= x.width+0.01) {
+		return fmt.Errorf("%w: replacement %.2f exceeds available %.2f", ErrObjectEdit, width, x.width)
 	}
-	adjust := (advance - width) * 1000 / (ts.size * ts.scale)
-	if math.IsInf(adjust, 0) || math.IsNaN(adjust) {
+	lead := -x.lead * 1000 / (ts.size * ts.scale)
+	adjust := (x.lead + advance - pen) * 1000 / (ts.size * ts.scale)
+	if !(math.Abs(lead) <= 1e7 && math.Abs(adjust) <= 1e7) {
 		return ErrObjectEdit
 	}
-	out.op("[<" + hex.EncodeToString(buf) + "> " + strconv.FormatFloat(adjust, 'f', -1, 64) + "] TJ")
+	out.op("[" + strconv.FormatFloat(lead, 'f', -1, 64) + " <" + hex.EncodeToString(buf) + "> " + strconv.FormatFloat(adjust, 'f', -1, 64) + "] TJ")
 	return nil
 }
