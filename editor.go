@@ -106,6 +106,8 @@ type ImportOptions struct {
 // It is not safe for concurrent use, but the documents it uses may be
 // rendered while it is. Its methods change nothing when they fail.
 type Editor struct {
+	cleanPageContent bool // only enabled by WriteCleanCopy
+	changeFields     map[*Field]FieldChange
 	// lastID is the identity given to a page last; outline is the outline
 	// SetOutline set, and outlinePrune what PruneOutline asked for; labels
 	// are the page labels SetPageLabels set.
@@ -357,7 +359,7 @@ func (e *Editor) updatable() error {
 
 // plan describes the result for the internal writer.
 func (e *Editor) plan() pdfedit.Doc {
-	doc := pdfedit.Doc{Pages: make([]pdfedit.Page, len(e.pages))}
+	doc := pdfedit.Doc{ContentOnly: e.cleanPageContent, Pages: make([]pdfedit.Page, len(e.pages))}
 	if e.base != nil {
 		doc.Base = e.base.r
 	}

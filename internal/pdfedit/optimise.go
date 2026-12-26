@@ -49,6 +49,11 @@ func (b *builder) dropKeys(im *pdfwrite.Importer) {
 	if b.doc.Drop&DropMetadata != 0 {
 		keys["Metadata"] = true
 	}
+	if b.doc.ContentOnly {
+		for _, key := range []pdf.Name{"AF", "PieceInfo", "Metadata", "Thumb", "PresSteps", "LastModified", "SpiderInfo", "OPI", "StructParent", "StructParents", "Ref", "Alternates", "AA", "EmbeddedFiles", "EF", "JS", "OpenAction"} {
+			keys[key] = true
+		}
+	}
 	im.Drop = keys
 }
 
@@ -57,6 +62,13 @@ func (b *builder) dropKeys(im *pdfwrite.Importer) {
 func (b *builder) dropped(k pdf.Name, page bool) bool {
 	if b.upd != nil {
 		return false
+	}
+	if b.doc.ContentOnly {
+		switch k {
+		case "Contents", "Resources", "MediaBox", "CropBox", "BleedBox", "ArtBox", "TrimBox", "UserUnit", "Group":
+			return false
+		}
+		return true
 	}
 	switch k {
 	case "Thumb":

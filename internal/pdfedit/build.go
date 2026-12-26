@@ -38,8 +38,12 @@ type Page struct {
 // Doc is what is written: the pages of the edited document Base (nil for
 // a new one) and others, in order.
 type Doc struct {
-	Base  *pdf.Document
-	Pages []Page
+	// ContentOnly is internal to the checked, non-incremental content rewrite.
+	// Keep only page geometry and content. No source navigation, form, private
+	// catalog, side trees, file ID or annotation can reintroduce the old data.
+	ContentOnly bool
+	Base        *pdf.Document
+	Pages       []Page
 	// Patches change objects of the edited document. Objects are new
 	// ones, in its space; patches and they refer to them by NewRef.
 	// ObjectSrc names, by its index, the document whose space a new
@@ -492,7 +496,9 @@ func (b *builder) build() error {
 	}
 	// Before the pages: their keys of the structure tree, and the forms
 	// they draw with theirs.
-	b.prepareStructure()
+	if !b.doc.ContentOnly {
+		b.prepareStructure()
+	}
 	// Pages are made once every page has its number, so links between
 	// them can point at the copies.
 	for i, p := range b.doc.Pages {
@@ -508,25 +514,26 @@ func (b *builder) build() error {
 		}
 		b.w.Set(out[i], dict.Object())
 	}
-	for _, x := range b.sources {
-		x.finishFields()
-	}
-	switch {
-	case b.doc.OutlineSet:
-		if root, ok := b.setOutline(); ok {
-			b.outlines = root.Object()
-		} else {
-			b.noOutline = true
+	if !b.doc.ContentOnly {
+		for _, x := range b.sources {
+			x.finishFields()
 		}
-	case len(b.doc.Imports) > 0:
-		b.mergeOutlines()
+		switch {
+		case b.doc.OutlineSet:
+			if root, ok := b.setOutline(); ok {
+				b.outlines = root.Object()
+			} else {
+				b.noOutline = true
+			}
+		case len(b.doc.Imports) > 0:
+			b.mergeOutlines()
+		}
+		if len(b.doc.Imports) > 0 {
+			b.mergeDests()
+		}
+		b.writeStructure()
+		b.form = b.formDict()
 	}
-	if len(b.doc.Imports) > 0 {
-		b.mergeDests()
-	}
-	b.writeStructure()
-	b.form = b.formDict()
-
 	b.w.Set(b.pages, pdf.NewDict(
 		pdf.Entry{Key: "Type", Val: pdf.Name("Pages").Object()},
 		pdf.Entry{Key: "Kids", Val: kids.Object()},
@@ -541,6 +548,10 @@ func (b *builder) build() error {
 
 	// The information dictionary is the edited document's, or the first
 	// source's.
+	if b.doc.ContentOnly {
+		b.w.Version = b.version()
+		return nil
+	}
 	if !b.doc.Info.IsZero() {
 		b.info = b.w.Add(b.doc.Info.Object())
 	} else if x := b.lead; x != nil {
@@ -699,6 +710,9 @@ func (b *builder) catalogDict() (pdf.Dict, error) {
 		{Key: "Type", Val: pdf.Name("Catalog").Object()},
 		{Key: "Pages", Val: b.pages.Object()},
 	}
+	if b.doc.ContentOnly {
+		return pdf.NewDict(entries...), nil
+	}
 	if x := b.own(); x != nil {
 		cat, err := x.d.Catalog()
 		if err != nil {
@@ -828,7 +842,7 @@ func (b *builder) write(w io.Writer) error {
 			return err
 		}
 	}
-	if x := b.own(); x != nil {
+	if x := b.own(); x != nil && !b.doc.ContentOnly {
 		// The output stands for the edited file.
 		if id, ok := x.d.Resolve(x.d.Trailer().Get("ID")).Array(); ok && len(id) == 2 {
 			if s, ok := x.d.Resolve(id[0]).Str(); ok && len(s) > 0 {
@@ -928,9 +942,8 @@ func (x *source) page(p Page, i int, first bool) (pdf.Dict, error) {
 
 // ocProperties returns the optional content properties of the output: the
 // one source document's that has them as they are, or those of several
-// merged. The groups of all are listed; the default configuration is the
-// first one's, with the groups switched on and off, the order, the radio
-// button groups and the locked groups of every document. Alternate
+// merged. Each source contributes the default state and usage applications
+// of its own groups, as well as their order, radio sets and locks. Alternate
 // configurations are left out when merging. Pages imported from the edited
 // document share its groups.
 func (b *builder) ocProperties() pdf.Object {
@@ -955,21 +968,73 @@ func (b *builder) ocProperties() pdf.Object {
 	}
 	var ocgs pdf.Array
 	seen := map[pdf.Object]bool{}
-	var d []pdf.Entry
+	// A merged default configuration has one base state and intent. Start
+	// with all groups on and materialize each source's exceptions. A group
+	// ignored by its original configuration stays on, with no usage rules.
+	d := []pdf.Entry{
+		{Key: "BaseState", Val: pdf.Name("ON").Object()},
+		{Key: "Intent", Val: pdf.Name("All").Object()},
+	}
 	lists := map[pdf.Name]pdf.Array{}
-	listKeys := []pdf.Name{"ON", "OFF", "Order", "RBGroups", "Locked"}
+	listKeys := []pdf.Name{"Order", "RBGroups", "Locked", "OFF", "AS"}
 	for i, x := range with {
 		cat, _ := x.d.Catalog()
 		props, _ := x.d.GetDict(cat, "OCProperties")
 		groups, _ := x.d.Resolve(props.Get("OCGs")).Array()
-		for _, g := range groups {
-			if o := x.im.Map(g); o.Kind() == pdf.KindRef && !seen[o] {
-				seen[o] = true
-				ocgs = append(ocgs, o)
+		def, _ := x.d.GetDict(props, "D")
+		base, _ := x.d.Resolve(def.Get("BaseState")).Name()
+		override := map[pdf.Object]bool{}
+		for _, k := range []pdf.Name{"ON", "OFF"} {
+			arr, _ := x.d.Resolve(def.Get(k)).Array()
+			for _, ref := range arr {
+				override[ref] = k == "ON"
 			}
 		}
-		def, _ := x.d.GetDict(props, "D")
-		for _, k := range listKeys {
+		intent := x.layerIntent(def)
+		active := map[pdf.Object]bool{}
+		for _, g := range groups {
+			o := x.im.Map(g)
+			if o.Kind() != pdf.KindRef || seen[o] {
+				continue
+			}
+			seen[o] = true
+			ocgs = append(ocgs, o)
+			group, _ := x.d.Resolve(g).Dict()
+			if x.layerIntent(group)&intent == 0 {
+				continue
+			}
+			active[g] = true
+			on, explicit := override[g]
+			if !explicit {
+				on = base != "OFF"
+			}
+			if !on {
+				lists["OFF"] = append(lists["OFF"], o)
+			}
+		}
+		// Scope even a source-wide application explicitly: it must never
+		// affect groups imported from another document.
+		apps, _ := x.d.Resolve(def.Get("AS")).Array()
+		for _, v := range apps {
+			app, ok := x.d.Resolve(v).Dict()
+			if !ok {
+				continue
+			}
+			targets := groups
+			if raw, ok := app.Lookup("OCGs"); ok {
+				targets, _ = x.d.Resolve(raw).Array()
+			}
+			var refs pdf.Array
+			for _, ref := range targets {
+				if active[ref] {
+					refs = append(refs, ref)
+				}
+			}
+			if len(refs) > 0 {
+				lists["AS"] = append(lists["AS"], x.im.Map(app.With("OCGs", refs.Object()).Object()))
+			}
+		}
+		for _, k := range []pdf.Name{"Order", "RBGroups", "Locked"} {
 			a, _ := x.d.Resolve(def.Get(k)).Array()
 			for _, e := range a {
 				o := x.im.Map(e)
@@ -981,7 +1046,7 @@ func (b *builder) ocProperties() pdf.Object {
 		}
 		if i == 0 {
 			for k, v := range def.All() {
-				if !slices.Contains(listKeys, k) {
+				if k != "Intent" && k != "BaseState" && k != "ON" && !slices.Contains(listKeys, k) {
 					d = append(d, pdf.Entry{Key: k, Val: x.im.Map(v)})
 				}
 			}
@@ -996,6 +1061,40 @@ func (b *builder) ocProperties() pdf.Object {
 		pdf.Entry{Key: "OCGs", Val: ocgs.Object()},
 		pdf.Entry{Key: "D", Val: pdf.NewDict(d...).Object()},
 	).Object()
+}
+
+// layerIntent follows the reader's View, Design and private intent classes.
+// An omitted intent defaults to View, an explicit empty array to none.
+func (x *source) layerIntent(d pdf.Dict) uint8 {
+	const (
+		view uint8 = 1 << iota
+		design
+		other
+	)
+	o := x.d.Resolve(d.Get("Intent"))
+	names, array := o.Array()
+	if !array {
+		names = pdf.Array{o}
+	}
+	var mask uint8
+	for _, obj := range names {
+		n, _ := x.d.Resolve(obj).Name()
+		switch n {
+		case "View":
+			mask |= view
+		case "Design":
+			mask |= design
+		case "All":
+			return view | design | other
+		case "":
+		default:
+			mask |= other
+		}
+	}
+	if !array && mask == 0 {
+		return view
+	}
+	return mask
 }
 
 // obj returns object r of the edited document as it is to be written:
