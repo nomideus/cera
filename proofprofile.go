@@ -36,6 +36,7 @@ func (d *Document) ProofView(profile []byte) (view *Document, err error) {
 		return nil, errors.New("cera: proof profile exceeds 32 MiB")
 	}
 	v := newDocument(d.r)
+	v.sourceID = d.sourceID
 	v.imgs, v.sharedCache, v.fontProvider = d.imgs, true, d.fontProvider
 	v.ignoreIntent = true
 	if profile != nil {

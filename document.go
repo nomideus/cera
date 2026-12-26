@@ -25,6 +25,9 @@ type Document struct {
 // docShared is what a document has once for all its views (cmykView).
 type docShared struct {
 	r *pdf.Document
+	// sourceID identifies one open file across its page and proof views.
+	// Decoded samples still use the individual cmykView id for caching.
+	sourceID uint64
 
 	fontProvider FontProvider // fonts the document does not embed
 	naiveCMYK    bool         // OpenOptions.NaiveCMYK
@@ -121,7 +124,8 @@ type cmykView struct {
 
 // newDocument returns a document of r, converting DeviceCMYK as it says.
 func newDocument(r *pdf.Document) *Document {
-	return &Document{docShared: &docShared{r: r}, cmykView: cmykView{id: docIDs.Add(1)}}
+	id := docIDs.Add(1)
+	return &Document{docShared: &docShared{r: r, sourceID: id}, cmykView: cmykView{id: id}}
 }
 
 // Open parses a PDF file. Damaged cross-reference tables, wrong stream

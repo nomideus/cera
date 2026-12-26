@@ -104,7 +104,7 @@ func (d *Document) decodeShared(ref pdf.Ref, s *pdf.Stream, res pdf.Dict, f *ima
 	}()
 	f.res = d.decodeImage(s.Dict, d.r.Raw(s), res)
 	if im := f.res.img; im != nil && !f.res.recovered && f.res.approx == "" {
-		im.resource = imageKey{d.id, ref}
+		im.resource.ref = ref
 	}
 	// Cached before the flight ends, so that a request finds one of them.
 	d.imgs.put(imageKey{d.id, ref}, f.res)
@@ -122,7 +122,7 @@ func (d *Document) decodeImage(dict pdf.Dict, raw []byte, res pdf.Dict) imageRes
 
 func (dc *imageDecoder) decode(dict pdf.Dict, raw []byte) {
 	d := dc.d
-	img := &Image{encoding: d.imageEncoding(dict)}
+	img := &Image{resource: imageKey{doc: d.sourceID}, encoding: d.imageEncoding(dict)}
 	img.Stencil = d.boolean(dict.Get("ImageMask"))
 	img.Interpolate = d.boolean(dict.Get("Interpolate"))
 	use := useColor
