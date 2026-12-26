@@ -23,6 +23,10 @@ import (
 // with every GlyphRun: for the text a code stands for (Text) and for what
 // the font is called (Name).
 type Font struct {
+	encodingName string
+	provider     FontSource
+	traceOnce    sync.Once
+	traced       *FontTrace
 	// id identifies the font in glyph caches that outlive the document.
 	id   uint64
 	pdf  *pdffont.Font
@@ -229,6 +233,11 @@ func (d *Document) loadFontWith(dict pdf.Dict, key pdf.Name, data []byte) *Font 
 	}
 	f.hasToUnicode = !d.resolve(dict.Get("ToUnicode")).IsNull()
 	f.fontFacts(d, dict)
+	if name, ok := d.name(dict.Get("Encoding")); ok {
+		f.encodingName = string(name)
+	} else if !d.resolve(dict.Get("Encoding")).IsNull() {
+		f.encodingName = "Custom"
+	}
 	if f.composite() {
 		f.readCMap(d, dict)
 	}

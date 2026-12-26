@@ -192,6 +192,10 @@ func (f *Font) substitute(d *Document) {
 				prog = atWeight(data, prog, req)
 				f.attach(prog)
 				f.substituted = true
+				f.provider = FontProviderMatch
+				if rules, ok := p.(*ruleProvider); ok && rules.programs[FontSelector{req.Name, req.Ordering, req.Vertical}] != nil {
+					f.provider = FontRuleMatch
+				}
 				f.byUnicode = f.composite() && !prog.IsCIDKeyed()
 				return
 			}
