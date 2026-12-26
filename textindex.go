@@ -46,9 +46,11 @@ type indexPage struct {
 	err   error
 	elem  *list.Element
 
-	page      *Page // set by layout
-	linksOnce sync.Once
-	links     []Link
+	page       *Page // set by layout
+	structOnce sync.Once
+	marked     *structPage
+	linksOnce  sync.Once
+	links      []Link
 }
 
 // NewTextIndex returns an index of the text of d, laid out with opt, that
@@ -104,6 +106,14 @@ func (x *TextIndex) page(i int) (*Page, error) {
 // the same page wait for one layout. When ctx ends before the text is
 // laid out, Page returns its error and keeps nothing.
 func (x *TextIndex) Page(ctx context.Context, i int) (*PageText, error) {
+	e, err := x.indexed(ctx, i)
+	if e == nil {
+		return nil, err
+	}
+	return e.text, err
+}
+
+func (x *TextIndex) indexed(ctx context.Context, i int) (*indexPage, error) {
 	for {
 		x.mu.Lock()
 		e := x.pages[i]
@@ -129,7 +139,7 @@ func (x *TextIndex) Page(ctx context.Context, i int) (*PageText, error) {
 		if e.err != nil && interrupted(e.err) && ctx.Err() == nil {
 			continue // another caller's context ended: lay it out again
 		}
-		return e.text, e.err
+		return e, e.err
 	}
 }
 

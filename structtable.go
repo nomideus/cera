@@ -101,6 +101,15 @@ type TableLimits struct {
 // TableWithLimits is like [Document.Table], but caps row collection, grid
 // allocation and retained text. Truncated is true if any content was omitted.
 func (d *Document) TableWithLimits(ctx context.Context, e *StructElem, limits TableLimits) (*StructTable, error) {
+	return d.tableWithReader(ctx, e, limits, d.StructText)
+}
+
+// TableWithLimits is Document.TableWithLimits with the text of this view.
+func (x *TextIndex) TableWithLimits(ctx context.Context, e *StructElem, limits TableLimits) (*StructTable, error) {
+	return x.doc.tableWithReader(ctx, e, limits, x.StructText)
+}
+
+func (d *Document) tableWithReader(ctx context.Context, e *StructElem, limits TableLimits, read func(context.Context, *StructElem) (string, error)) (*StructTable, error) {
 	if limits.Rows <= 0 || limits.Rows > maxStructNodes {
 		limits.Rows = maxStructNodes
 	}
@@ -204,7 +213,7 @@ func (d *Document) TableWithLimits(ctx context.Context, e *StructElem, limits Ta
 		var text string
 		var err error
 		if limits.TextBytes <= 0 || bytesLeft > 0 {
-			text, err = d.StructText(ctx, p.e)
+			text, err = read(ctx, p.e)
 			if limits.TextBytes > 0 {
 				if len(text) > bytesLeft {
 					t.Truncated = true

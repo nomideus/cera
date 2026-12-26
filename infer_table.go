@@ -42,6 +42,12 @@ type InferredTable struct {
 // A page exceeding 32,768 fragments, 4 MiB of text, 64 grids or 65,536 slots
 // is rejected. More than 4,096 ruling segments disables grid detection.
 func (p *Page) InferTables(ctx context.Context, text *PageText, ocr []TableFragment) ([]InferredTable, error) {
+	return p.InferTablesWithLayers(ctx, text, ocr, nil)
+}
+
+// InferTablesWithLayers examines ruling lines in the same optional content
+// as the caller's text and OCR. Pass the visibility used for TextWith.
+func (p *Page) InferTablesWithLayers(ctx context.Context, text *PageText, ocr []TableFragment, layers *Visibility) ([]InferredTable, error) {
 	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
@@ -94,7 +100,7 @@ func (p *Page) InferTables(ctx context.Context, text *PageText, ocr []TableFragm
 	}
 	slices.SortStableFunc(items, func(a, b TableFragment) int { return cmp.Compare(a.Bounds.Y0, b.Bounds.Y0) })
 	rules := &ruleDevice{Device: &textDevice{}}
-	if err := p.RunWith(ctx, rules, RunOptions{Scale: 1, Annotations: AnnotsNone}); err != nil {
+	if err := p.RunWith(ctx, rules, RunOptions{Scale: 1, Annotations: AnnotsNone, Layers: layers}); err != nil {
 		return nil, err
 	}
 	var out []InferredTable

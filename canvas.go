@@ -876,3 +876,18 @@ func (e *Editor) pageForm(doc *pdfedit.Doc, cp canvasPage) pdf.Object {
 	}
 	return pdfedit.NewRef(k).Object()
 }
+
+// Covers reports whether an embedded canvas font has every glyph in text
+// without substitution. For StandardFont this checks the primary encoding.
+func (f *CanvasFont) Covers(text string) bool {
+	if f.fb != nil {
+		for _, r := range text {
+			if _, ok := f.fb.glyph(r); !ok {
+				return false
+			}
+		}
+		return true
+	}
+	e := f.encoder(renderFonts{})
+	return e != nil && e.encodes(text)
+}

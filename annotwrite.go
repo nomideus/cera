@@ -431,7 +431,8 @@ func writableLink(t *LinkTarget) bool {
 // With it a later annotation replies to this one ([Markup.Reply]), and
 // [Editor.SetAnnotation] and [Editor.RemoveAnnotation] take it back. Save
 // and Update write the annotation with an appearance stream and, for a
-// note or a comment, a popup; the page keeps it when it moves.
+// note or a comment, a popup; the page keeps it when it moves. A new
+// reply inherits the optional-content membership of its parent.
 //
 // Annotations the editor adds are not flattened by the same editor, and a
 // flatten draws the document's annotations as they were, not as
@@ -680,7 +681,7 @@ func (e *Editor) annotPatches(patches []pdfedit.Patch, objs *[]pdf.Object) []pdf
 			if old == nil || gone[index] {
 				continue
 			}
-			set, del, popup := w.entries(ae.set[index], old)
+			set, del, popup := w.entries(ae.set[index], old, old.dict.Get("OC"))
 			patches = append(patches, pdfedit.Patch{Ref: old.ref, Set: set, Del: del})
 			if popup.patch != nil {
 				patches = append(patches, *popup.patch)
@@ -689,12 +690,13 @@ func (e *Editor) annotPatches(patches []pdfedit.Patch, objs *[]pdf.Object) []pdf
 				popups = append(popups, popup.obj)
 			}
 		}
+		layers := ae.replyLayers(byIndex)
 		for k, a := range ae.added {
 			s, ok := slot[ae.n+k]
 			if !ok {
 				continue
 			}
-			set, _, popup := w.entries(a, nil)
+			set, _, popup := w.entries(a, nil, layers[ae.n+k])
 			self := pdfedit.NewRef(s).Object()
 			if !popup.obj.IsNull() {
 				set = append(set, pdf.Entry{Key: "Popup", Val: popup.obj})
@@ -710,6 +712,37 @@ func (e *Editor) annotPatches(patches []pdfedit.Patch, objs *[]pdf.Object) []pdf
 		patches = append(patches, pdfedit.Patch{Ref: pageRef, Set: []pdf.Entry{{Key: "Annots", Val: annots.Object()}}})
 	}
 	return patches
+}
+
+// A reply to a layer-specific annotation and its popup belong to that
+// layer too. Preserve the original /OC object (including membership
+// dictionaries), never the visibility of one particular reading view.
+// Walk the children of existing annotations so forward references work
+// and a cycle among additions cannot loop.
+func (ae *annotEdits) replyLayers(base map[int]*Annotation) map[int]pdf.Object {
+	children := make(map[int][]int)
+	for i, a := range ae.added {
+		if r := a.Reply; r != nil {
+			children[r.To] = append(children[r.To], ae.n+i)
+		}
+	}
+	layers := make(map[int]pdf.Object)
+	for i, root := range base {
+		if len(children[i]) == 0 {
+			continue
+		}
+		oc := root.dict.Get("OC")
+		if oc.IsNull() {
+			continue
+		}
+		stack := children[i]
+		for len(stack) > 0 {
+			k := stack[len(stack)-1]
+			stack = append(stack[:len(stack)-1], children[k]...)
+			layers[k] = oc
+		}
+	}
+	return layers
 }
 
 // annots returns /Annots of the page ref as patches leave it.
@@ -791,7 +824,7 @@ func union(a, b Rect) Rect {
 // appearance, and what to do about its popup. old is the annotation of the
 // document that a changes, nil for a new one: then the entries are all it
 // has, else those to set and to remove.
-func (w *annotWriter) entries(a *NewAnnotation, old *Annotation) (set []pdf.Entry, del []pdf.Name, popup popupChange) {
+func (w *annotWriter) entries(a *NewAnnotation, old *Annotation, oc pdf.Object) (set []pdf.Entry, del []pdf.Name, popup popupChange) {
 	view := w.page.InBox(a.Box).Rotated(a.View)
 	w.inv, _ = view.DisplayMatrix().Invert()
 	w.rotate = view.Rotate
@@ -815,6 +848,9 @@ func (w *annotWriter) entries(a *NewAnnotation, old *Annotation) (set []pdf.Entr
 		if a.Subtype == "Text" {
 			flags |= AnnotNoZoom | AnnotNoRotate
 		}
+	}
+	if old == nil && !oc.IsNull() {
+		set = append(set, pdf.Entry{Key: "OC", Val: oc})
 	}
 	text("Contents", a.Contents)
 	text("NM", a.Name)
@@ -1040,6 +1076,9 @@ func (w *annotWriter) entries(a *NewAnnotation, old *Annotation) (set []pdf.Entr
 		{Key: "Rect", Val: rectArray(pr)},
 		{Key: "P", Val: w.pageRef.Object()},
 		{Key: "Open", Val: pdf.Boolean(open)},
+	}
+	if !oc.IsNull() {
+		pd = append(pd, pdf.Entry{Key: "OC", Val: oc})
 	}
 	if old != nil {
 		pd = append(pd, pdf.Entry{Key: "Parent", Val: old.ref.Object()})

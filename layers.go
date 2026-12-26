@@ -702,3 +702,47 @@ var pdfDocHigh = [...]rune{
 	'’', '‚', '™', 'ﬁ', 'ﬂ', 'Ł', 'Œ', 'Š', 'Ÿ', 'Ž', 'ı', 'ł', 'œ', 'š', 'ž', '�',
 	'€',
 }
+
+// AtScale fixes zoom-dependent groups at the given view scale. This keeps
+// linked renders (tiles, thumbnails, OCR and text) consistent across DPIs.
+func (v Visibility) AtScale(scale float64) Visibility {
+	if len(v.zoom) == 0 {
+		return v
+	}
+	fixed := Visibility{off: slices.Clone(v.off)}
+	for _, z := range v.zoom {
+		if scale >= z.min && scale < z.max {
+			continue
+		}
+		i := z.ocg / 64
+		for i >= len(fixed.off) {
+			fixed.off = append(fixed.off, 0)
+		}
+		fixed.off[i] |= 1 << uint(z.ocg%64)
+	}
+	return fixed
+}
+
+// AnnotationVisible reports whether an annotation can be displayed in the
+// selected screen layers. Index is the original annotation index, not the
+// position in Page.Annotations. A nil visibility selects the default view.
+func (p *Page) AnnotationVisible(index int, v *Visibility) bool {
+	all := p.Annotations()
+	i, ok := slices.BinarySearchFunc(all, index, func(a Annotation, b int) int { return a.Index - b })
+	if !ok {
+		return false
+	}
+	a := all[i]
+	if a.Flags&(AnnotHidden|AnnotNoView) != 0 {
+		return false
+	}
+	o := a.dict.Get("OC")
+	if o.IsNull() {
+		return true
+	}
+	if v == nil {
+		v = p.doc.defaultVisibility(UsageView)
+	}
+	e, _ := p.doc.membership(o)
+	return e == nil || e.eval(v, 1)
+}

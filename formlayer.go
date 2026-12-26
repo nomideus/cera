@@ -145,9 +145,7 @@ func (l *FormLayer) Update(v View) {
 			continue
 		}
 		dev := l.page.widgetBox(w, scale)
-		visible := !l.state.Hidden(w) && w.Flags&AnnotNoView == 0 &&
-			(w.oc == nil || w.oc.eval(vis, scale)) &&
-			dev.Overlaps(vp)
+		visible := w.Visible(l.state, vis, scale) && dev.Overlaps(vp)
 		old, wasShown := l.shown[w]
 		if !visible {
 			if wasShown {
