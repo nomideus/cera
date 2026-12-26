@@ -4,6 +4,7 @@ import (
 	"encoding/binary"
 	"image"
 	"sync"
+	"sync/atomic"
 
 	"github.com/timzifer/stilus"
 )
@@ -43,6 +44,9 @@ func unpack(c uint32) (r, g, b, a uint8) {
 // An image occupies the unit square of the user space it is drawn in: its
 // first sample row is at the top (y = 1), its first column at x = 0.
 type Image struct {
+	asset    atomic.Pointer[ImageAsset]
+	resource imageKey // indirect source of an untransferred image
+	encoding string
 	// W and H are the size of the image in samples.
 	W, H int
 	// Stencil reports an image mask (/ImageMask true): the image has no
@@ -142,20 +146,24 @@ func opaquePlane(p *plane) bool {
 // draw them. It allocates the result.
 func (im *Image) RGBA() *image.RGBA {
 	out := image.NewRGBA(image.Rect(0, 0, im.W, im.H))
-	black := pack(0, 0, 0, 255)
 	for y := range im.H {
-		for x := range im.W {
-			c := black
-			if im.color != nil {
-				c = im.color.Base().At(x, y)
-			}
-			if m := im.mask; m != nil {
-				b := m.Base()
-				a := b.At(x*b.W/im.W, y*b.H/im.H) & 0xff
-				c = scale255(c, a)
-			}
-			binary.NativeEndian.PutUint32(out.Pix[4*(y*im.W+x):], c)
-		}
+		im.rgbaRow(out.Pix[y*out.Stride:], y)
 	}
 	return out
+}
+
+func (im *Image) rgbaRow(dst []byte, y int) {
+	black := pack(0, 0, 0, 255)
+	for x := range im.W {
+		c := black
+		if im.color != nil {
+			c = im.color.Base().At(x, y)
+		}
+		if m := im.mask; m != nil {
+			b := m.Base()
+			a := b.At(int(int64(x)*int64(b.W)/int64(im.W)), int(int64(y)*int64(b.H)/int64(im.H))) & 0xff
+			c = scale255(c, a)
+		}
+		binary.NativeEndian.PutUint32(dst[4*x:], c)
+	}
 }
