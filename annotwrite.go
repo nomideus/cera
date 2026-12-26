@@ -66,6 +66,13 @@ type NewAnnotation struct {
 	Markup
 }
 
+// CanEdit reports whether the annotation has a writable subtype and its
+// own indirect object, as required by [Editor.SetAnnotation]. Document
+// permissions and the validity of the proposed changes are separate checks.
+func (a Annotation) CanEdit() bool {
+	return writable[a.Subtype] && a.ref != (pdf.Ref{})
+}
+
 // EditAnnotation returns the annotation of the page with the given Index
 // as [Editor.SetAnnotation] takes it, to change what should change. It
 // reports false for an annotation the editor cannot write: a widget, a

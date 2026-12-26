@@ -498,3 +498,22 @@ func TestAnnotationPermissions(t *testing.T) {
 		}
 	}
 }
+
+func TestAnnotationCanEdit(t *testing.T) {
+	const note = "<</Type /Annot /Subtype /Text /Rect [10 10 30 30]>>"
+	src := buildPDF([]string{""}, "/Annots ["+note+" 100 0 R 101 0 R]", note, "<</Type /Annot /Subtype /Widget /Rect [10 10 30 30]>>")
+	d := editOpen(t, src)
+	p, err := d.Page(0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	annots := p.Annotations()
+	if len(annots) != 3 {
+		t.Fatalf("got %d annotations, want 3", len(annots))
+	}
+	for i, want := range []bool{false, true, false} {
+		if got := annots[i].CanEdit(); got != want {
+			t.Errorf("CanEdit for annotation %d = %v, want %v", i, got, want)
+		}
+	}
+}
