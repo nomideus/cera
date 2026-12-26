@@ -98,3 +98,48 @@ func TestCanvasCovers(t *testing.T) {
 		t.Fatal("font coverage", err)
 	}
 }
+
+func TestRasterCopyFixedVisibility(t *testing.T) {
+	d := openLayers(t)
+	// Page four deliberately names a missing layer property.
+	if _, err := d.RasterCopy(t.Context(), nil, 144); err == nil || !strings.Contains(err.Error(), "oc-bad") {
+		t.Fatal("incomplete rendering accepted", err)
+	}
+	edit := d.Edit()
+	if err := edit.DeletePages(3); err != nil {
+		t.Fatal(err)
+	}
+	d = editOpen(t, editSave(t, edit))
+	src, err := d.Page(0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	want, _ := columns(t, src, RenderOptions{Scale: 1, Annotations: AnnotsNone})
+	e, err := d.RasterCopy(t.Context(), nil, 144)
+	if err != nil {
+		t.Fatal(err)
+	}
+	page, err := editOpen(t, editSave(t, e)).Page(0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got, _ := columns(t, page, RenderOptions{Scale: 2}); got != want {
+		t.Fatalf("144 PPI changed displayed layers: got %v, want %v", got, want)
+	}
+}
+
+func TestRasterCopyVisibleAppearance(t *testing.T) {
+	data := annotPDF("", []string{"<< /Type /Annot /Subtype /Stamp /Rect [20 20 40 40] /AP << /N 101 0 R >> >>"}, apSquare)
+	src := editOpen(t, data)
+	e, err := src.RasterCopy(t.Context(), map[int][]Rect{0: {{1, 1, 5, 5}}}, 144)
+	if err != nil {
+		t.Fatal(err)
+	}
+	out := editSave(t, e)
+	img, _ := renderAnnots(t, out, RenderOptions{})
+	assertPixel(t, img, 30, 70, blue)
+	p, _ := editOpen(t, out).Page(0)
+	if len(p.Annotations()) != 0 {
+		t.Fatal("interactive stamp retained")
+	}
+}
