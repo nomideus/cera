@@ -58,3 +58,23 @@ func TestCleanUnsupported(t *testing.T) {
 		}
 	}
 }
+
+func TestCleanProposalsOnRaster(t *testing.T) {
+	for _, bad := range []bool{false, true} {
+		rect := "[10 20 30 40]"
+		if bad {
+			rect = "[0 0 0 0]"
+		}
+		d := editOpen(t, buildPDFCatalog("", []string{""}, "/Annots [<< /Subtype /Redact /Rect "+rect+" /QuadPoints [10 20 30 20 30 40 10 40] >>]"))
+		if _, err := d.RasterCopy(t.Context(), nil, 72); !errors.Is(err, ErrComplexContent) {
+			t.Fatal("uncovered proposal", err)
+		}
+		if _, err := d.RasterCopy(t.Context(), map[int][]Rect{0: {{0, 0, 200, 100}}}, 72); bad != errors.Is(err, ErrComplexContent) || !bad && err != nil {
+			t.Fatal(bad, err)
+		}
+	}
+	d := editOpen(t, buildPDFCatalog("", []string{""}, "/Annots [<< /Subtype /Redact /Rect [1 1 4 4] >> << /Subtype /Unknown /Rect [10 10 40 40] >>]"))
+	if _, err := d.RasterCopy(t.Context(), map[int][]Rect{0: {{0, 0, 200, 100}}}, 72); err == nil {
+		t.Fatal("render failure ignored")
+	}
+}

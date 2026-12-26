@@ -20,6 +20,28 @@ var ErrComplexContent = errors.New("cera: cannot safely rewrite this content; us
 // annotations. Include the full bounding rectangle even for malformed or
 // inconsistent quad lists. Do not carry overlay text or actions forward.
 func (p *Page) RedactionMarks() ([]Rect, error) {
+	// readAnnots intentionally skips empty rectangles such as invisible
+	// signature widgets. A skipped Redact with valid QuadPoints must never
+	// disappear silently from a redaction workflow.
+	rawAnnots := p.dict.Get("Annots")
+	all := p.Annotations()
+	if !rawAnnots.IsNull() {
+		arr, ok := p.doc.resolve(rawAnnots).Array()
+		if !ok {
+			return nil, ErrComplexContent
+		}
+		j := 0
+		for i, o := range arr {
+			if j < len(all) && all[j].Index == i {
+				j++
+				continue
+			}
+			ad := p.doc.dict(o)
+			if kind, ok := p.doc.name(ad.Get("Subtype")); !ok || kind == "Redact" {
+				return nil, ErrComplexContent
+			}
+		}
+	}
 	var out []Rect
 	w, h := p.Size()
 	add := func(b Rect) error {
@@ -31,18 +53,18 @@ func (p *Page) RedactionMarks() ([]Rect, error) {
 		out = append(out, b)
 		return nil
 	}
-	for _, a := range p.Annotations() {
+	for _, a := range all {
 		if a.Subtype != "Redact" {
 			continue
 		}
 		if err := add(a.Rect); err != nil {
 			return nil, err
 		}
-		raw := p.doc.resolve(a.dict.Get("QuadPoints"))
+		raw := a.dict.Get("QuadPoints")
 		if raw.IsNull() {
 			continue
 		}
-		qs, ok := raw.Array()
+		qs, ok := p.doc.resolve(raw).Array()
 		if !ok || len(qs)%8 != 0 {
 			return nil, ErrComplexContent
 		}
@@ -115,21 +137,8 @@ func (d *Document) WriteCleanCopy(ctx context.Context, w io.Writer, masks map[in
 			// Cover antialiasing at the requested boundary, including page edges.
 			quads = append(quads, QuadOf(Rect{b.X0 - 2, b.Y0 - 2, b.X1 + 2, b.Y1 + 2}))
 		}
-		if marks, err := p.RedactionMarks(); err != nil {
+		if _, err := p.checkRedactionCoverage(ctx, masks[i]); err != nil {
 			return err
-		} else {
-			for _, mark := range marks {
-				covered := false
-				for _, b := range masks[i] {
-					if mark.X0 >= b.X0-1e-5 && mark.Y0 >= b.Y0-1e-5 && mark.X1 <= b.X1+1e-5 && mark.Y1 <= b.Y1+1e-5 {
-						covered = true
-						break
-					}
-				}
-				if !covered {
-					return fmt.Errorf("page %d: unselected redaction annotation: %w", i+1, ErrComplexContent)
-				}
-			}
 		}
 		if len(quads) > 0 {
 			if err := e.Redact(i, quads, color.Black); err != nil {
@@ -239,4 +248,29 @@ func (d *Document) CatalogFeatures() (CatalogFeatures, error) {
 		Scripts:         !d.dict(cat.Get("Names")).Get("JavaScript").IsNull(),
 		AssociatedFiles: !cat.Get("AF").IsNull(), Portfolio: !cat.Get("Collection").IsNull(),
 	}, nil
+}
+
+// A proposal must be fully contained in an approved area. Do this before
+// removing annotations for either output format, even on an unmasked page.
+func (p *Page) checkRedactionCoverage(ctx context.Context, areas []Rect) (bool, error) {
+	marks, err := p.RedactionMarks()
+	if err != nil {
+		return false, err
+	}
+	for _, mark := range marks {
+		if err := ctx.Err(); err != nil {
+			return false, err
+		}
+		covered := false
+		for _, b := range areas {
+			if mark.X0 >= b.X0-1e-5 && mark.Y0 >= b.Y0-1e-5 && mark.X1 <= b.X1+1e-5 && mark.Y1 <= b.Y1+1e-5 {
+				covered = true
+				break
+			}
+		}
+		if !covered {
+			return false, fmt.Errorf("page %d: unselected redaction annotation: %w", p.Index()+1, ErrComplexContent)
+		}
+	}
+	return len(marks) > 0, nil
 }

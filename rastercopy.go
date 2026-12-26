@@ -8,6 +8,7 @@ import (
 	"image/color"
 	"image/draw"
 	"math"
+	"slices"
 )
 
 // RasterCopy builds an independent document solely from opaque page pixels.
@@ -50,6 +51,16 @@ func (d *Document) RasterCopy(ctx context.Context, masks map[int][]Rect, ppi int
 		p, err := d.Page(i)
 		if err != nil {
 			return nil, err
+		}
+		hasMarks, err := p.checkRedactionCoverage(ctx, masks[i])
+		if err != nil {
+			return nil, err
+		}
+		if hasMarks {
+			// This freshly created, private page has no display list yet.
+			// Remove covered proposals before recording. A missing appearance
+			// on any other annotation must still fail the render check.
+			p.annots = slices.DeleteFunc(p.annots, func(a Annotation) bool { return a.Subtype == "Redact" })
 		}
 		w, h := p.Size()
 		if !(w > 0 && h > 0 && w*scale <= 16384 && h*scale <= 16384) {
