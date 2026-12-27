@@ -46,3 +46,14 @@ func TestLocateRecords(t *testing.T) {
 		t.Fatal("bad expression")
 	}
 }
+
+func TestLocateRecordsInvalidCell(t *testing.T) {
+	span := func(s string) RecordSpan { return RecordSpan{Text: s, Bounds: Rect{.1, .2, .3, .4}} }
+	load := func(context.Context, int) (RecordPage, error) {
+		return RecordPage{Tables: []RecordTable{{Headers: 1, Rows: [][]RecordSpan{{span("Qty")}, {span("5")}, {span("N/A")}, {span("7")}}}}}, nil
+	}
+	rows, err := LocateRecords(t.Context(), []RecordProbe{{Labels: []string{"Qty"}, Relation: "column", Pattern: "[0-9]+"}}, 1, load)
+	if err != nil || len(rows) != 3 || len(rows[1].Cells[0]) != 0 || rows[2].Cells[0][0].Text != "7" {
+		t.Fatal(rows, err)
+	}
+}
