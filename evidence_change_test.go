@@ -34,3 +34,12 @@ func TestCompareEvidence(t *testing.T) {
 		t.Fatal("limit")
 	}
 }
+
+func TestCompareEvidenceUnits(t *testing.T) {
+	for _, tc := range [][3]string{{"10 kg", "12 m", ""}, {"USD 10", "EUR 12", ""}, {"USD 10", "USD 12", "2"}, {"10 kg", "12kg", "2"}, {"10 mm", "12 ft", ""}, {"10 CNY/kg", "15 CNY/m", ""}} {
+		cmp, err := CompareEvidence(t.Context(), []EvidencePart{{Text: tc[0]}}, []EvidencePart{{Text: tc[1]}})
+		if err != nil || len(cmp.Values) != 1 || cmp.Values[0].Delta != tc[2] {
+			t.Fatal(tc, cmp, err)
+		}
+	}
+}

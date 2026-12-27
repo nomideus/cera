@@ -26,7 +26,7 @@ type EvidenceChange struct {
 }
 type EvidenceValue struct{ Before, After, Delta string }
 
-var evidenceNumber = regexp.MustCompile(`[¥$€£]?[+-]?(?:[0-9]{1,3}(?:,[0-9]{3})+|[0-9]+)(?:[.][0-9]+)?(?:%|‰|元|天|日|件|kg|mm|cm|m|g|h)?`)
+var evidenceNumber = regexp.MustCompile(`(?:(?:[¥$€£]|USD|EUR|CNY|RMB|GBP|JPY|HKD) *)?[+-]?(?:[0-9]{1,3}(?:,[0-9]{3})+|[0-9]+)(?:[.][0-9]+)?(?: *(?:%|‰|元|天|日|件|公斤|千克|米|[A-Za-z]+(?:/[A-Za-z]+)?))?`)
 var evidenceDigits = regexp.MustCompile(`[+-]?[0-9][0-9,]*(?:[.][0-9]+)?`)
 
 func evidenceDecimal(s string) (*big.Rat, string, int) {
@@ -36,7 +36,7 @@ func evidenceDecimal(s string) (*big.Rat, string, int) {
 	}
 	v, _ := new(big.Rat).SetString(strings.ReplaceAll(num, ",", ""))
 	_, frac, _ := strings.Cut(num, ".")
-	return v, strings.Replace(s, num, "", 1), len(frac)
+	return v, strings.ReplaceAll(strings.Replace(s, num, "", 1), " ", ""), len(frac)
 }
 
 // CompareEvidence compares previously located quotations. Decimal changes are
