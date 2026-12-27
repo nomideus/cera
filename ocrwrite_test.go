@@ -82,3 +82,72 @@ func TestReadingTagsOnlyThisPage(t *testing.T) {
 		t.Fatal(first, err)
 	}
 }
+
+func TestOCRQuadPosition(t *testing.T) {
+	e := NewEditor()
+	if err := e.AddPage(0, 300, 300); err != nil {
+		t.Fatal(err)
+	}
+	font, _ := StandardFont("Helvetica")
+	q := Quad{[4][2]float64{{20, 20}, {160, 35}, {17, 45}, {157, 60}}}
+	if err := e.Draw(0, true, func(c *Canvas) {
+		if err := c.DrawOCRQuad("Turned", q, font); err != nil {
+			t.Fatal(err)
+		}
+		q.P[3][0]++
+		if c.DrawOCRQuad("No", q, font) == nil {
+			t.Fatal("perspective")
+		}
+	}); err != nil {
+		t.Fatal(err)
+	}
+	p, _ := editOpen(t, editSave(t, e)).Page(0)
+	v, err := p.Text(t.Context())
+	if err != nil || v.String() != "Turned" {
+		t.Fatal(v, err)
+	}
+	if diag, err := v.CheckOCR(t.Context(), q.Bounds(), "Turned"); err != nil || !diag.Selectable || !diag.Searchable || !diag.Copyable {
+		t.Fatal(diag, err)
+	}
+	if diag, err := v.CheckOCR(t.Context(), Rect{0, 200, 80, 220}, "Turned"); err != nil || diag.Searchable {
+		t.Fatal(diag, err)
+	}
+	a, b := v.Chars[0], v.Chars[len(v.Chars)-1]
+	if a.Mode != TextInvisible || math.Abs(a.Quad.P[0][0]-20) > .1 || math.Abs(b.Quad.P[1][1]-35) > .1 {
+		t.Fatal(a, b)
+	}
+}
+
+func TestOCRRepair(t *testing.T) {
+	src := editOpen(t, textPDF("BT /F1 12 Tf 8 30 Td (Cost) Tj 3 Tr (12300) Tj 0 Tr (USD) Tj ET", helvetica))
+	before, _ := src.Page(0)
+	objs, err := before.OCRObjects(t.Context())
+	if err != nil || len(objs) != 1 || objs[0].Text != "12300" || objs[0].ReadOnly {
+		t.Fatal(objs, err)
+	}
+	visible, err := before.ContentObjects(t.Context())
+	if err != nil || len(visible) != 2 {
+		t.Fatal(visible, err)
+	}
+	for _, bad := range []ObjectEdit{{ID: visible[0].ID, Text: "USD"}, {ID: objs[0].ID, Remove: true}, {ID: objs[0].ID, Text: "汉"}} {
+		if err = src.WriteOCRRepair(t.Context(), new(bytes.Buffer), []ObjectEdit{bad}); err == nil {
+			t.Fatal(bad)
+		}
+	}
+	for _, replacement := range []string{"12800", "121800"} {
+		var buf bytes.Buffer
+		err = src.WriteOCRRepair(t.Context(), &buf, []ObjectEdit{{ID: objs[0].ID, Text: replacement}})
+		if err != nil {
+			t.Fatal(err)
+		}
+		after, _ := editOpen(t, buf.Bytes()).Page(0)
+		text, err := after.Text(t.Context())
+		if err != nil || !strings.Contains(text.String(), replacement) || strings.Contains(text.String(), "12300") {
+			t.Fatal(text, err)
+		}
+		a, b := image.NewRGBA(before.Bounds(2)), image.NewRGBA(after.Bounds(2))
+		if before.Render(t.Context(), a, RenderOptions{Scale: 2}) != nil || after.Render(t.Context(), b, RenderOptions{Scale: 2}) != nil || !bytes.Equal(a.Pix, b.Pix) {
+			t.Fatal("visible text changed")
+		}
+	}
+}

@@ -58,6 +58,7 @@ type paintObject struct {
 }
 
 type objectProbe struct {
+	ocr bool
 	nullDevice
 	data            []byte
 	objects         []paintObject
@@ -81,7 +82,11 @@ func (p *Page) ContentObjects(ctx context.Context) ([]PageObject, error) {
 	return result, nil
 }
 
-func (p *Page) probeContent(ctx context.Context) (out *objectProbe, err error) {
+func (p *Page) probeContent(ctx context.Context) (*objectProbe, error) {
+	return p.probeObjects(ctx, false)
+}
+
+func (p *Page) probeObjects(ctx context.Context, ocr bool) (out *objectProbe, err error) {
 	defer recoverPanic(&err)
 	if p.doc.Permissions()&PermCopy == 0 {
 		return nil, ErrNotPermitted
@@ -96,7 +101,7 @@ func (p *Page) probeContent(ctx context.Context) (out *objectProbe, err error) {
 	if decoded.Recovered || len(decoded.Data) > 32<<20 {
 		return nil, ErrObjectEdit
 	}
-	out = &objectProbe{data: decoded.Data}
+	out = &objectProbe{data: decoded.Data, ocr: ocr}
 	var stats Stats
 	in := new(interp)
 	in.reset(p.doc, out, &stats, &limit{ctx: ctx})
@@ -191,7 +196,7 @@ func (p *objectProbe) operation(in *interp, sc *content.Scanner, res pdf.Dict, o
 	} else {
 		x.state = gs.text
 		x.before, x.line = in.text.tm, in.text.tlm
-		x.ReadOnly = x.ReadOnly || (name != "Tj" && name != "TJ") || sc.Len() != 1 || x.state.mode != TextFill || !(x.state.size > 0 && x.state.scale > 0)
+		x.ReadOnly = x.ReadOnly || (name != "Tj" && name != "TJ") || sc.Len() != 1 || (x.state.mode != TextFill && !(p.ocr && x.state.mode == TextInvisible)) || !(x.state.size > 0 && x.state.scale > 0)
 	}
 	prev := p.current
 	p.current = &x
@@ -208,7 +213,7 @@ func (p *objectProbe) operation(in *interp, sc *content.Scanner, res pdf.Dict, o
 
 func (p *objectProbe) ShowText(run *GlyphRun, mode TextMode) {
 	x := p.current
-	if x == nil || len(run.Glyphs) == 0 || mode == TextInvisible || mode == TextClip {
+	if x == nil || len(run.Glyphs) == 0 || (!p.ocr && mode == TextInvisible) || mode == TextClip {
 		return
 	}
 	f := run.Font
@@ -258,7 +263,11 @@ func (p *objectProbe) ShowText(run *GlyphRun, mode TextMode) {
 // WriteObjectCopy builds a full new file. It never modifies the font, the
 // old XObject or a shared resources dictionary. Only selected operators
 // are replaced. Unused resources may remain in the file.
-func (d *Document) WriteObjectCopy(ctx context.Context, w io.Writer, edits []ObjectEdit) (err error) {
+func (d *Document) WriteObjectCopy(ctx context.Context, w io.Writer, edits []ObjectEdit) error {
+	return d.writeObjects(ctx, w, edits, false)
+}
+
+func (d *Document) writeObjects(ctx context.Context, w io.Writer, edits []ObjectEdit, ocr bool) (err error) {
 	defer recoverPanic(&err)
 	if d.Permissions()&(PermCopy|PermModify) != PermCopy|PermModify {
 		return ErrNotPermitted
@@ -299,7 +308,7 @@ func (d *Document) WriteObjectCopy(ctx context.Context, w io.Writer, edits []Obj
 		if err != nil {
 			return err
 		}
-		inv, err := page.probeContent(ctx)
+		inv, err := page.probeObjects(ctx, ocr)
 		if err != nil {
 			return err
 		}
@@ -337,6 +346,9 @@ func (p *Page) replaceObjects(ctx context.Context, inv *objectProbe, edits map[s
 		}
 		if err := ctx.Err(); err != nil {
 			return err
+		}
+		if inv.ocr && (x.Kind != "text" || x.state.mode != TextInvisible || e.Text == "" || e.Remove || e.Image != nil || e.Transform != nil) {
+			return ErrObjectEdit
 		}
 		if x.ReadOnly || x.start < copied || x.end > len(inv.data) {
 			return ErrObjectEdit
@@ -459,6 +471,20 @@ func (x paintObject) showReplacement(out *csw, text string, encodings map[*Font]
 		advance += f.advance(code) * ts.size * ts.scale
 		width = max(width, advance)
 		advance += space * ts.scale
+	}
+	if ts.mode == TextInvisible && width > 0 && x.width > 0 {
+		// Keep both ends of the invisible line fixed even when the
+		// replacement font advances differ. Restore the next glyph's
+		// pen in the scaled text space before resetting Tz.
+		factor := x.width / width
+		if !(factor >= .2 && factor <= 5) {
+			return ErrObjectEdit
+		}
+		out.op(strconv.FormatFloat(100*ts.scale*factor, 'f', -1, 64) + " Tz")
+		defer out.op(strconv.FormatFloat(100*ts.scale, 'f', -1, 64) + " Tz")
+		ts.scale *= factor
+		advance *= factor
+		width *= factor
 	}
 	if !(width > 0 && width <= x.width+0.01) {
 		return fmt.Errorf("%w: replacement %.2f exceeds available %.2f", ErrObjectEdit, width, x.width)
