@@ -375,7 +375,8 @@ func LocateRecords(ctx context.Context, probes []RecordProbe, count int, load fu
 						if len(rec.Cells[k]) > 32 {
 							return nil, errRecordSize
 						}
-						has = has || len(vals) > 0
+						// A populated row that fails validation still needs review.
+						has = has || (match[k].within(c.Bounds) && strings.TrimSpace(c.Text) != "")
 					}
 				}
 				if has {
