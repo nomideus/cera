@@ -25,9 +25,13 @@ type DocMatch struct {
 // TextIndex holds the text of the pages of a document, laid out once and
 // kept for the most recently used pages. It is safe for concurrent use.
 type TextIndex struct {
-	doc *Document
-	opt TextOptions
-	max int
+	// Review optionally derives a reading from the immutable original. Set
+	// it once before use. It must tolerate concurrent calls. Returning the
+	// original preserves all cached page, tagged structure and link data.
+	Review func(context.Context, int, *PageText) (*PageText, error)
+	doc    *Document
+	opt    TextOptions
+	max    int
 	// turn is what SetRotation turns the pages by, and box the box SetBox
 	// has them show.
 	turn int
@@ -113,7 +117,34 @@ func (x *TextIndex) Page(ctx context.Context, i int) (*PageText, error) {
 	return e.text, err
 }
 
+// OriginalPage returns a page without applying Review.
+func (x *TextIndex) OriginalPage(ctx context.Context, i int) (*PageText, error) {
+	e, err := x.original(ctx, i)
+	if e == nil {
+		return nil, err
+	}
+	return e.text, err
+}
+
 func (x *TextIndex) indexed(ctx context.Context, i int) (*indexPage, error) {
+	e, err := x.original(ctx, i)
+	if err != nil || x.Review == nil {
+		return e, err
+	}
+	t, err := x.Review(ctx, i, e.text)
+	if err != nil {
+		return nil, err
+	}
+	if t == nil {
+		return nil, errors.New("cera: missing reviewed text")
+	}
+	if t == e.text {
+		return e, nil
+	}
+	return &indexPage{index: i, page: e.page, text: t}, nil
+}
+
+func (x *TextIndex) original(ctx context.Context, i int) (*indexPage, error) {
 	for {
 		x.mu.Lock()
 		e := x.pages[i]

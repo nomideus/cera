@@ -9,8 +9,10 @@ import (
 
 // TextChar is one glyph of the text of a page.
 type TextChar struct {
-	trace *FontTrace
-	gid   int32
+	// Revised marks an explicit local transcription in a reading copy.
+	Revised bool
+	trace   *FontTrace
+	gid     int32
 	// Text is what the glyph stands for, usually one character; empty when
 	// the font does not say. A glyph standing for several characters, such
 	// as a ligature, is split into one TextChar per character. Inside a
