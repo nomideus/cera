@@ -107,8 +107,9 @@ type Field struct {
 	Flags FieldFlags
 	// Saved is the value the document holds (/V), Default the value a
 	// reset restores (/DV).
-	Saved   Value
-	Default Value
+	savedPresent, defaultPresent bool
+	Saved                        Value
+	Default                      Value
 	// Options are the entries of a choice field (/Opt), or the export
 	// values of the widgets of a check box or radio button that has /Opt.
 	Options []Option
@@ -508,6 +509,7 @@ func (fr *formReader) field(node pdf.Dict, ref pdf.Ref, name string, inh inherit
 	}
 	f.Saved = fr.value(f, inh.v)
 	f.Default = fr.value(f, inh.dv)
+	f.savedPresent, f.defaultPresent = !fr.d.resolve(inh.v).IsNull(), !fr.d.resolve(inh.dv).IsNull()
 	if f.Default.kind == valueNone {
 		f.Default = f.empty()
 	}
