@@ -57,6 +57,7 @@ type TextChar struct {
 	// of the character on the page. (Here, they fill the room beside
 	// Artifact.)
 	rtl, gapL, gapR bool
+	interpolated    bool // revised reading without a one-to-one source position
 	// group numbers the /ActualText sequence the glyph is in, from 1; 0
 	// for none. Its glyphs are selected together.
 	group int32
@@ -80,9 +81,13 @@ type PageText struct {
 	// HasActualText reports whether extraction encountered /ActualText,
 	// even if ignored, empty or clipped out of the final layout.
 	HasActualText bool
+	// HasNonPainting reports a run in invisible or clip-only text mode,
+	// including runs subsequently removed by layout or PaintedOnly.
+	HasNonPainting bool
 
-	plain  *plainText   // String and offsets, made on first use
-	search *searchCache // text to search, made on first use
+	omitGaps bool
+	plain    *plainText   // String and offsets, made on first use
+	search   *searchCache // text to search, made on first use
 }
 
 // TextLine is a line of text: characters on one baseline, close enough to
@@ -126,8 +131,9 @@ type TextOptions struct {
 	Annotations AnnotMode
 	// Form supplies field values, whose generated appearances add text.
 	Form *FormState
-	// ClipToBox excludes glyphs outside the displayed page box, including
-	// from the text index. Partially cropped replacement spans use the
+	// ClipToBox excludes glyphs outside the displayed page box and the
+	// current clipping path. It tests glyph boxes, conservatively keeping
+	// partial intersections. Partially cropped replacement spans use the
 	// text of their remaining glyphs. Invisible OCR text inside is kept.
 	ClipToBox bool
 	// IgnoreStructure orders the text by its layout alone. Otherwise the
@@ -138,6 +144,10 @@ type TextOptions struct {
 	// redaction review check both readings. Font mappings may themselves
 	// be missing or incorrect.
 	IgnoreActualText bool
+	// PaintedOnly skips invisible and clip-only runs (Tr 3 and 7) before
+	// laying out words. This is an additional reading for redaction, not
+	// an occlusion or transparency test. Keep the ordinary reading too.
+	PaintedOnly bool
 }
 
 // Text extracts the text of the page, including invisible text (such as
@@ -149,19 +159,14 @@ func (p *Page) Text(ctx context.Context) (*PageText, error) {
 // TextWith is Text with options. When ctx ends first, the text shown until
 // then is laid out and returned with ErrDeadline.
 func (p *Page) TextWith(ctx context.Context, opt TextOptions) (*PageText, error) {
-	td := &textDevice{ignoreActualText: opt.IgnoreActualText}
+	td := &textDevice{ignoreActualText: opt.IgnoreActualText, paintedOnly: opt.PaintedOnly, clipToBox: opt.ClipToBox}
 	err := p.RunWith(ctx, td, RunOptions{Scale: 1, Layers: opt.Layers, Usage: opt.Usage, Annotations: opt.Annotations, Form: opt.Form})
 	var ranks map[int]int
 	if !opt.IgnoreStructure {
 		ranks = p.doc.structRanks(p.index)
 	}
-	var chars []TextChar
-	if opt.ClipToBox {
-		chars = td.finishInBox(p.Size())
-	} else {
-		chars = td.finish()
-	}
-	t := layoutText(chars, ranks, p.doc.rightToLeft())
+	t := layoutText(td.finish(), ranks, p.doc.rightToLeft())
+	t.HasNonPainting = td.hasNonPainting
 	t.HasActualText = td.hasActualText
 	return t, err
 }
@@ -193,7 +198,7 @@ func (t *PageText) String() string {
 // spaceBefore reports whether a word space stands between Chars[i-1] and
 // Chars[i] of one line: a gap of more than 0.15 em without a space glyph.
 func (t *PageText) spaceBefore(i int) bool {
-	return spaceBetween(&t.Chars[i-1], &t.Chars[i])
+	return !t.omitGaps && !t.Chars[i].Revised && spaceBetween(&t.Chars[i-1], &t.Chars[i])
 }
 
 // spaceBetween reports whether a word space stands between prev and c,
@@ -226,11 +231,14 @@ func isSpace(s string) bool {
 
 // textDevice collects the text a page shows and draws nothing.
 type textDevice struct {
-	ignoreActualText bool
-	hasActualText    bool
-	appearance       int32
-	widget           bool
-	chars            []TextChar
+	clipToBox                   bool
+	clips                       []textClip
+	paintedOnly, hasNonPainting bool
+	ignoreActualText            bool
+	hasActualText               bool
+	appearance                  int32
+	widget                      bool
+	chars                       []TextChar
 	// mc is the open marked content, innermost last.
 	mc []textMarked
 	// spans are the /ActualText sequences, numbered from 1 by group.
@@ -281,22 +289,6 @@ func (d *textDevice) EndMarkedContent() {
 	}
 }
 
-func (d *textDevice) finishInBox(w, h float64) []TextChar {
-	outside := func(c TextChar) bool {
-		b := c.Box
-		return !(b.X0 < w && b.X1 > 0 && b.Y0 < h && b.Y1 > 0)
-	}
-	// Without checking the whole span, a visible first glyph could
-	// reintroduce text from cropped glyphs via /ActualText.
-	for i := range d.chars {
-		c := &d.chars[i]
-		if c.group > 0 && outside(*c) {
-			d.spans[c.group-1].clipped = true
-		}
-	}
-	return slices.DeleteFunc(d.finish(), outside)
-}
-
 // finish puts the /ActualText on the glyphs it replaces and returns them.
 func (d *textDevice) finish() []TextChar {
 	for _, m := range d.mc {
@@ -324,12 +316,8 @@ func (d *textDevice) finish() []TextChar {
 
 func (*textDevice) FillPath(*Path, Matrix, FillRule, *Paint)       {}
 func (*textDevice) StrokePath(*Path, Matrix, *StrokeStyle, *Paint) {}
-func (*textDevice) ClipPath(*Path, Matrix, FillRule)               {}
-func (*textDevice) ClipRect(Rect, Matrix)                          {}
-func (*textDevice) ClipStroke(*Path, Matrix, *StrokeStyle)         {}
 func (*textDevice) FillShading(*Shading, Matrix, *Paint)           {}
 func (*textDevice) FillTile(*Tile, Matrix, *Paint)                 {}
-func (*textDevice) PopClip()                                       {}
 func (*textDevice) FillGlyphs(*GlyphRun, *Paint)                   {}
 func (*textDevice) DrawImage(*Image, Matrix, *Paint)               {}
 func (*textDevice) BeginGroup(Rect, Matrix, *Group)                {}
@@ -338,6 +326,8 @@ func (*textDevice) BeginMask(Rect, Matrix, *SoftMask)              {}
 func (*textDevice) EndMask()                                       {}
 
 func (d *textDevice) ShowText(run *GlyphRun, mode TextMode) {
+	nonPainting := mode == TextInvisible || mode == TextClip
+	d.hasNonPainting = d.hasNonPainting || nonPainting
 	f := run.Font
 	asc, desc := f.Metrics()
 	name := f.Name()
@@ -377,6 +367,14 @@ func (d *textDevice) ShowText(run *GlyphRun, mode TextMode) {
 		}
 		c.Quad = q.Transform(m)
 		c.Box = c.Quad.Bounds()
+		if nonPainting && d.paintedOnly || d.clipped(c.Box) {
+			// A partially removed sequence cannot safely supply /ActualText
+			// for its remaining glyphs.
+			if mc.group != 0 {
+				d.spans[mc.group-1].clipped = true
+			}
+			continue
+		}
 		ux, uy := m.ApplyVec(dx, dy)
 		if l := math.Hypot(ux, uy); l > 0 {
 			c.Dir = [2]float64{ux / l, uy / l}
