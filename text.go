@@ -313,6 +313,31 @@ func (in *interp) show(s []byte, res pdf.Dict, depth int) {
 	}
 }
 
+// notifyText passes the graphics state needed for extraction before
+// drawing starts. Fill and stroke have independent constant alpha values.
+func (in *interp) notifyText(td TextDevice, run *GlyphRun) {
+	ts := &in.gs.text
+	if d, ok := td.(*textDevice); ok {
+		fill, stroke := unit8(in.gs.fillAlpha) == 0, unit8(in.gs.strokeAlp) == 0
+		switch ts.mode {
+		case TextFill, TextFillClip:
+			d.transparent = fill
+		case TextStroke, TextStrokeClip:
+			d.transparent = stroke
+		default:
+			d.transparent = fill && stroke
+		}
+		d.tracking = 0
+		if ts.size != 0 {
+			d.tracking = ts.charSpace / ts.size
+			if run.Vertical {
+				d.tracking = -d.tracking
+			}
+		}
+	}
+	td.ShowText(run, ts.mode)
+}
+
 // flushText draws the run collected by a text-showing operator in the
 // current render mode.
 func (in *interp) flushText() {
@@ -330,7 +355,7 @@ func (in *interp) flushText() {
 	run.Font = ts.font
 	run.Vertical = ts.font.vertical
 	if td := in.textDev(); td != nil {
-		td.ShowText(run, ts.mode)
+		in.notifyText(td, run)
 	}
 	mode := ts.mode
 	cs, op := in.gs.fillCS, in.gs.opFill
@@ -490,7 +515,7 @@ func (in *interp) showType3(f *Font, s []byte, res pdf.Dict, depth int) {
 		if td := in.textDev(); td != nil {
 			tx.run.Font = f
 			tx.run.Glyphs = append(tx.run.Glyphs[:0], Glyph{Code: code, GID: code, M: mt.Mul(in.gs.ctm), Advance: f.pdf.Width(code)})
-			td.ShowText(&tx.run, ts.mode)
+			in.notifyText(td, &tx.run)
 			tx.run.Glyphs = tx.run.Glyphs[:0]
 			tx.run.Font = nil
 		}
