@@ -58,6 +58,8 @@ type TextChar struct {
 	// Artifact.)
 	rtl, gapL, gapR bool
 	interpolated    bool // revised reading without a one-to-one source position
+	tracked         bool // character spacing to the next glyph on this baseline
+	trackedWord     bool // word gap after wide character spacing
 	// group numbers the /ActualText sequence the glyph is in, from 1; 0
 	// for none. Its glyphs are selected together.
 	group int32
@@ -81,13 +83,13 @@ type PageText struct {
 	// HasActualText reports whether extraction encountered /ActualText,
 	// even if ignored, empty or clipped out of the final layout.
 	HasActualText bool
-	// HasNonPainting reports a run in invisible or clip-only text mode,
+	// HasNonPainting reports an invisible, clip-only or transparent run,
 	// including runs subsequently removed by layout or PaintedOnly.
 	HasNonPainting bool
 
-	omitGaps bool
-	plain    *plainText   // String and offsets, made on first use
-	search   *searchCache // text to search, made on first use
+	omitGaps, joinTracking bool
+	plain                  *plainText   // String and offsets, made on first use
+	search                 *searchCache // text to search, made on first use
 }
 
 // TextLine is a line of text: characters on one baseline, close enough to
@@ -144,9 +146,10 @@ type TextOptions struct {
 	// redaction review check both readings. Font mappings may themselves
 	// be missing or incorrect.
 	IgnoreActualText bool
-	// PaintedOnly skips invisible and clip-only runs (Tr 3 and 7) before
-	// laying out words. This is an additional reading for redaction, not
-	// an occlusion or transparency test. Keep the ordinary reading too.
+	// PaintedOnly skips invisible and clip-only runs (Tr 3 and 7), and
+	// runs with zero constant paint or group opacity. It does not detect
+	// occlusion, matching backgrounds or soft masks. For redaction,
+	// always check the ordinary reading too.
 	PaintedOnly bool
 }
 
@@ -218,7 +221,8 @@ func (t *PageText) String() string {
 // spaceBefore reports whether a word space stands between Chars[i-1] and
 // Chars[i] of one line: a gap of more than 0.15 em without a space glyph.
 func (t *PageText) spaceBefore(i int) bool {
-	return !t.omitGaps && !t.Chars[i].Revised && spaceBetween(&t.Chars[i-1], &t.Chars[i])
+	prev, next := &t.Chars[i-1], &t.Chars[i]
+	return !t.omitGaps && !(t.joinTracking && prev.tracked) && !next.Revised && spaceBetween(prev, next)
 }
 
 // spaceBetween reports whether a word space stands between prev and c,
@@ -255,6 +259,9 @@ type textDevice struct {
 	clipToBox                   bool
 	clips                       []textClip
 	paintedOnly, hasNonPainting bool
+	transparent                 bool
+	transparentGroups           int
+	tracking, prevSpacing       float64
 	ignoreActualText            bool
 	hasActualText               bool
 	appearance                  int32
@@ -341,16 +348,27 @@ func (*textDevice) FillShading(*Shading, Matrix, *Paint)           {}
 func (*textDevice) FillTile(*Tile, Matrix, *Paint)                 {}
 func (*textDevice) FillGlyphs(*GlyphRun, *Paint)                   {}
 func (*textDevice) DrawImage(*Image, Matrix, *Paint)               {}
-func (*textDevice) BeginGroup(Rect, Matrix, *Group)                {}
-func (*textDevice) EndGroup()                                      {}
-func (*textDevice) BeginMask(Rect, Matrix, *SoftMask)              {}
-func (*textDevice) EndMask()                                       {}
+
+func (*textDevice) BeginMask(Rect, Matrix, *SoftMask) {}
+func (*textDevice) EndMask()                          {}
+
+func (d *textDevice) BeginGroup(_ Rect, _ Matrix, g *Group) {
+	if d.transparentGroups > 0 || g.Alpha == 0 {
+		d.transparentGroups++
+	}
+}
+
+func (d *textDevice) EndGroup() {
+	if d.transparentGroups > 0 {
+		d.transparentGroups--
+	}
+}
 
 func (d *textDevice) ShowText(run *GlyphRun, mode TextMode) {
 	if d.probe != nil && d.probe.mixed {
 		return
 	}
-	nonPainting := mode == TextInvisible || mode == TextClip
+	nonPainting := mode == TextInvisible || mode == TextClip || d.transparent || d.transparentGroups > 0
 	d.hasNonPainting = d.hasNonPainting || nonPainting
 	f := run.Font
 	asc, desc := f.Metrics()
@@ -366,6 +384,7 @@ func (d *textDevice) ShowText(run *GlyphRun, mode TextMode) {
 	if n := len(d.mc); n > 0 {
 		mc = d.mc[n-1]
 	}
+	var lastGap float64
 	for i := range run.Glyphs {
 		g := &run.Glyphs[i]
 		m := g.M
@@ -409,12 +428,17 @@ func (d *textDevice) ShowText(run *GlyphRun, mode TextMode) {
 			continue
 		}
 		ux, uy := m.ApplyVec(dx, dy)
-		if l := math.Hypot(ux, uy); l > 0 {
+		l := math.Hypot(ux, uy)
+		if l > 0 {
 			c.Dir = [2]float64{ux / l, uy / l}
 			c.Advance = adv * l
 		} else {
 			c.Dir = [2]float64{1, 0}
 		}
+		if n := len(d.chars); n > 0 {
+			lastGap = d.trackGap(i, &c, lastGap)
+		}
+		d.prevSpacing = d.tracking * l
 		d.chars = append(d.chars, c)
 	}
 }

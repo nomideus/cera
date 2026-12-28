@@ -77,3 +77,63 @@ func TestTextClipToBoxReplacement(t *testing.T) {
 		t.Fatal(view.String())
 	}
 }
+
+func TestTrackedTextLeavesWordBoundaries(t *testing.T) {
+	for _, tc := range []struct{ show, want string }{
+		{"3.1 Tc (Alpha) Tj 0 Tc [-300 (Beta)] TJ", "Alpha Beta"},
+		{"31 Tc (Alpha) Tj 0 Tc [-300 (Beta)] TJ", "Alpha Beta"},
+		{"40 Tc (Al) Tj (pha) Tj 0 Tc ( Beta) Tj", "Alpha Beta"},
+		{"[(A) -155 (l) -155 (p) -155 (h) -155 (a) -400 (Beta)] TJ", "Alpha Beta"},
+		{"[(A) -1600 (l) -1600 (p) -1600 (h) -1600 (a) -400 (Beta)] TJ", "Alpha Beta"},
+		{"[(Alpha) -300 (Beta) -300 (Gamma)] TJ", "Alpha Beta Gamma"},
+		{"(Alpha Beta) Tj", "Alpha Beta"},
+		{"(Alpha) Tj 180 0 Td (Beta) Tj", "Alpha\n\nBeta"},
+	} {
+		t.Run(tc.show, func(t *testing.T) {
+			src := layoutPage(t, "BT /F1 20 Tf 20 200 Td "+tc.show+" ET", TextOptions{ClipToBox: true}, "")
+			before := src.String()
+			joined := src.JoinTrackedText()
+			if joined.String() != tc.want || src.String() != before {
+				t.Fatalf("before %q after %q want %q", before, joined.String(), tc.want)
+			}
+			quads := joined.RedactionQuads(joined.RangeOfOffsets(0, 5))
+			if len(quads) != 1 || quads[0].Bounds().X1 != joined.Chars[4].Box.X1 || quads[0].Bounds().X0 != 20 {
+				t.Fatal(quads)
+			}
+		})
+	}
+}
+
+func TestTransparentRunRedaction(t *testing.T) {
+	for _, tc := range []struct{ gs, mode, want string }{
+		{"/ca 0", "0", "Alpha"},
+		{"/CA 0", "1", "Alpha"},
+		{"/ca 0 /CA 0", "2", "Alpha"},
+		{"/ca 0", "2", "AlXpha"},
+		{"/CA 0", "2", "AlXpha"},
+		{"/ca 0.5", "0", "AlXpha"},
+	} {
+		s := "BT /F1 20 Tf 20 50 Td (Al) Tj /T gs " + tc.mode + " Tr (X) Tj /O gs 0 Tr [667 (pha)] TJ ET"
+		raw := buildPDF([]string{s}, "/Resources << /Font << /F1 100 0 R >> /ExtGState << /T << "+tc.gs+" >> /O << /ca 1 /CA 1 >> >> >>", helvetica)
+		doc, err := Open(raw)
+		if err != nil {
+			t.Fatal(err)
+		}
+		p, err := doc.Page(0)
+		if err != nil {
+			t.Fatal(err)
+		}
+		reading, err := p.Text(t.Context())
+		if err != nil || reading.String() != "AlXpha" || reading.HasNonPainting != (tc.want == "Alpha") {
+			t.Fatal(tc, reading.String(), err)
+		}
+		view, err := p.TextWith(t.Context(), TextOptions{ClipToBox: true, PaintedOnly: true})
+		if err != nil || view.String() != tc.want {
+			t.Fatal(tc, view.String(), err)
+		}
+		plain, err := p.HasOnlyBodyText(t.Context(), RunOptions{})
+		if err != nil || plain != (tc.want == "AlXpha") {
+			t.Fatal(tc, plain, err)
+		}
+	}
+}

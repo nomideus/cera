@@ -272,7 +272,7 @@ func continues(prev, c *TextChar) bool {
 	dp := [2]float64{c.Origin[0] - prev.Origin[0], c.Origin[1] - prev.Origin[1]}
 	along, across := f.u(dp), f.v(dp)
 	size := max(prev.Size, c.Size)
-	return math.Abs(across) <= lineAcrossEm*size && along >= -lineBackEm*size && along-prev.Advance <= lineGapEm*size
+	return math.Abs(across) <= lineAcrossEm*size && along >= -lineBackEm*size && (prev.tracked || prev.trackedWord || along-prev.Advance <= lineGapEm*size)
 }
 
 // buildLines gathers the characters into lines, in content order of their
