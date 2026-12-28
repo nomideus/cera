@@ -171,6 +171,26 @@ func (p *Page) TextWith(ctx context.Context, opt TextOptions) (*PageText, error)
 	return t, err
 }
 
+// HasOnlyBodyText reports whether the page shows at least one text glyph
+// and every one is ordinary page content with an explicit character
+// mapping. It uses the same page, layer and annotation traversal as TextWith
+// without building lines, character arrays or a reading order. It returns
+// false on ambiguous input, including clipped glyphs, marked replacements,
+// artifacts, appearances, nonpainting text and missing or fallback mappings.
+// Check visibility and copy permissions separately. Supply the same layer,
+// usage and form settings as the target view.
+func (p *Page) HasOnlyBodyText(ctx context.Context, opt RunOptions) (bool, error) {
+	probe := new(bodyTextProbe)
+	td := &textDevice{probe: probe, clipToBox: true}
+	if opt.Stats == nil {
+		opt.Stats = new(Stats)
+	}
+	err := p.RunWith(ctx, td, opt)
+	return err == nil && probe.found && !probe.mixed && opt.Stats.Errors == 0 && len(opt.Stats.Unsupported) == 0, err
+}
+
+type bodyTextProbe struct{ found, mixed bool }
+
 // rightToLeft reports a document that says it reads from right to left
 // (/ViewerPreferences /Direction /R2L).
 func (d *Document) rightToLeft() bool {
@@ -231,6 +251,7 @@ func isSpace(s string) bool {
 
 // textDevice collects the text a page shows and draws nothing.
 type textDevice struct {
+	probe                       *bodyTextProbe
 	clipToBox                   bool
 	clips                       []textClip
 	paintedOnly, hasNonPainting bool
@@ -326,6 +347,9 @@ func (*textDevice) BeginMask(Rect, Matrix, *SoftMask)              {}
 func (*textDevice) EndMask()                                       {}
 
 func (d *textDevice) ShowText(run *GlyphRun, mode TextMode) {
+	if d.probe != nil && d.probe.mixed {
+		return
+	}
 	nonPainting := mode == TextInvisible || mode == TextClip
 	d.hasNonPainting = d.hasNonPainting || nonPainting
 	f := run.Font
@@ -333,7 +357,7 @@ func (d *textDevice) ShowText(run *GlyphRun, mode TextMode) {
 	name := f.Name()
 	trace := f.trace()
 	t3 := f.Type3()
-	if need := len(d.chars) + len(run.Glyphs); need > cap(d.chars) {
+	if need := len(d.chars) + len(run.Glyphs); d.probe == nil && need > cap(d.chars) {
 		// Doubled: append grows large slices by a quarter, copying a page
 		// of characters many times.
 		d.chars = slices.Grow(d.chars, max(need, 2*cap(d.chars))-len(d.chars))
@@ -367,6 +391,15 @@ func (d *textDevice) ShowText(run *GlyphRun, mode TextMode) {
 		}
 		c.Quad = q.Transform(m)
 		c.Box = c.Quad.Bounds()
+		if d.probe != nil {
+			if nonPainting || c.Appearance != 0 || c.Widget || c.Artifact || c.group != 0 ||
+				c.Mapping != MappingEncoding && c.Mapping != MappingToUnicode || d.clipped(c.Box) {
+				d.probe.mixed = true
+				return
+			}
+			d.probe.found = true
+			continue
+		}
 		if nonPainting && d.paintedOnly || d.clipped(c.Box) {
 			// A partially removed sequence cannot safely supply /ActualText
 			// for its remaining glyphs.
