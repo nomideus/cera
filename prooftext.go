@@ -43,6 +43,7 @@ func (t *PageText) Revised(ctx context.Context, changes []LineRevision) (*PageTe
 		byLine[r.Line] = r
 	}
 	out := &PageText{Lines: slices.Clone(t.Lines), Blocks: slices.Clone(t.Blocks), Chars: make([]TextChar, 0, len(t.Chars)), plain: new(plainText), search: new(searchCache)}
+	out.HasActualText = t.HasActualText
 	raw := t.String()
 	for i, line := range t.Lines {
 		if err := ctx.Err(); err != nil {

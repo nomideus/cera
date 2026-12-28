@@ -77,6 +77,9 @@ type PageText struct {
 	// Blocks are the blocks of lines, such as paragraphs or table cells,
 	// in reading order.
 	Blocks []TextBlock
+	// HasActualText reports whether extraction encountered /ActualText,
+	// even if ignored, empty or clipped out of the final layout.
+	HasActualText bool
 
 	plain  *plainText   // String and offsets, made on first use
 	search *searchCache // text to search, made on first use
@@ -130,6 +133,11 @@ type TextOptions struct {
 	// IgnoreStructure orders the text by its layout alone. Otherwise the
 	// structure tree of a tagged PDF orders the blocks it covers.
 	IgnoreStructure bool
+	// IgnoreActualText keeps the font-decoded text for each glyph instead
+	// of replacing a marked sequence with its /ActualText. This lets a
+	// redaction review check both readings. Font mappings may themselves
+	// be missing or incorrect.
+	IgnoreActualText bool
 }
 
 // Text extracts the text of the page, including invisible text (such as
@@ -141,7 +149,7 @@ func (p *Page) Text(ctx context.Context) (*PageText, error) {
 // TextWith is Text with options. When ctx ends first, the text shown until
 // then is laid out and returned with ErrDeadline.
 func (p *Page) TextWith(ctx context.Context, opt TextOptions) (*PageText, error) {
-	td := &textDevice{}
+	td := &textDevice{ignoreActualText: opt.IgnoreActualText}
 	err := p.RunWith(ctx, td, RunOptions{Scale: 1, Layers: opt.Layers, Usage: opt.Usage, Annotations: opt.Annotations, Form: opt.Form})
 	var ranks map[int]int
 	if !opt.IgnoreStructure {
@@ -153,7 +161,9 @@ func (p *Page) TextWith(ctx context.Context, opt TextOptions) (*PageText, error)
 	} else {
 		chars = td.finish()
 	}
-	return layoutText(chars, ranks, p.doc.rightToLeft()), err
+	t := layoutText(chars, ranks, p.doc.rightToLeft())
+	t.HasActualText = td.hasActualText
+	return t, err
 }
 
 // rightToLeft reports a document that says it reads from right to left
@@ -216,9 +226,11 @@ func isSpace(s string) bool {
 
 // textDevice collects the text a page shows and draws nothing.
 type textDevice struct {
-	appearance int32
-	widget     bool
-	chars      []TextChar
+	ignoreActualText bool
+	hasActualText    bool
+	appearance       int32
+	widget           bool
+	chars            []TextChar
 	// mc is the open marked content, innermost last.
 	mc []textMarked
 	// spans are the /ActualText sequences, numbered from 1 by group.
@@ -251,7 +263,8 @@ func (d *textDevice) BeginMarkedContent(mc *MarkedContent) {
 		m.mcid = mc.MCID
 	}
 	m.artifact = m.artifact || mc.Tag == "Artifact"
-	if mc.HasActualText && m.group == 0 {
+	d.hasActualText = d.hasActualText || mc.HasActualText
+	if mc.HasActualText && !d.ignoreActualText && m.group == 0 {
 		// An /ActualText inside another is replaced with it.
 		d.spans = append(d.spans, actualSpan{text: mc.ActualText, start: len(d.chars)})
 		m.group, m.opens = int32(len(d.spans)), true

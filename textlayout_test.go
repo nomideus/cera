@@ -156,6 +156,40 @@ func TestLayoutActualText(t *testing.T) {
 	}
 }
 
+func TestLayoutIgnoreActualText(t *testing.T) {
+	const content = `BT /F1 20 Tf 20 340 Td /Artifact BMC
+		/Span << /MCID 7 /ActualText (Beta) >> BDC
+		(Al) Tj /Span << /ActualText () >> BDC (pha) Tj EMC EMC EMC
+		0 100 Td /Span << /ActualText (Other) >> BDC (Outside) Tj EMC ET`
+	reading := layoutPage(t, content, TextOptions{ClipToBox: true}, "")
+	if !reading.HasActualText || reading.String() != "Beta" || reading.Chars[0].Mapping != MappingActualText {
+		t.Fatalf("replacement text %q", reading.String())
+	}
+	glyphs := layoutPage(t, content, TextOptions{ClipToBox: true, IgnoreActualText: true}, "")
+	if !glyphs.HasActualText || glyphs.String() != "Alpha" || len(glyphs.Chars) != 5 {
+		t.Fatalf("glyph text %q", glyphs.String())
+	}
+	for i, c := range glyphs.Chars {
+		if c.Mapping == MappingActualText || c.group != 0 || !c.Artifact || c.MCID != 7 || c.Box != reading.Chars[i].Box {
+			t.Fatalf("glyph %d lost mapping, context or geometry: %+v", i, c)
+		}
+	}
+}
+
+func TestLayoutEmptyActualText(t *testing.T) {
+	for _, value := range []string{"", "  "} {
+		content := `BT /F1 20 Tf 20 340 Td /Span << /ActualText (` + value + `) >> BDC (Alpha) Tj EMC ET`
+		reading := layoutPage(t, content, TextOptions{ClipToBox: true}, "")
+		if !reading.HasActualText || strings.TrimSpace(reading.String()) != "" {
+			t.Fatalf("replacement %q: %q", value, reading.String())
+		}
+		glyphs := layoutPage(t, content, TextOptions{ClipToBox: true, IgnoreActualText: true}, "")
+		if !glyphs.HasActualText || glyphs.String() != "Alpha" {
+			t.Fatalf("replacement %q: glyphs %q", value, glyphs.String())
+		}
+	}
+}
+
 func TestLayoutHyphenated(t *testing.T) {
 	c := `BT /F1 10 Tf 20 360 Td (Silben-) Tj 0 -12 Td (trennung) Tj ET
 		BT /F1 10 Tf 20 200 Td (Haus-) Tj 0 -12 Td (T\374r) Tj ET
