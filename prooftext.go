@@ -44,6 +44,7 @@ func (t *PageText) Revised(ctx context.Context, changes []LineRevision) (*PageTe
 	}
 	out := &PageText{Lines: slices.Clone(t.Lines), Blocks: slices.Clone(t.Blocks), Chars: make([]TextChar, 0, len(t.Chars)), plain: new(plainText), search: new(searchCache)}
 	out.HasActualText = t.HasActualText
+	out.HasNonPainting = t.HasNonPainting
 	raw := t.String()
 	for i, line := range t.Lines {
 		if err := ctx.Err(); err != nil {
@@ -63,7 +64,9 @@ func (t *PageText) Revised(ctx context.Context, changes []LineRevision) (*PageTe
 				if c.Appearance != 0 || c.group != 0 {
 					return nil, errors.New("cera: cannot revise an appearance or ActualText span")
 				}
-				if j > 0 && t.spaceBefore(line.Start+j) {
+				// A reviewer can remove layout-inferred gaps without
+				// changing any of the source glyphs or their positions.
+				if exact && isSpace(c.Text) != unicode.IsSpace(runes[j]) {
 					exact = false
 				}
 			}
@@ -87,6 +90,7 @@ func (t *PageText) Revised(ctx context.Context, changes []LineRevision) (*PageTe
 					c = chars[j]
 				} else {
 					// Inserted separators must not make non-painting text visible.
+					c.interpolated = true
 					c.Mode = chars[min(source, len(chars)-1)].Mode
 					if !unicode.IsSpace(r) {
 						source++
